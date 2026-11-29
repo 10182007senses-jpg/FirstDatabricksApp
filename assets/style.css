@@ -13,3 +13,10 @@ body { background: #fafafa; }
 :root, :root[data-mantine-color-scheme="light"] { --mantine-color-dimmed: #5c5f66 !important; }
 /* キーボードで操作しているときは、どこにいるかが必ず見えるようにする */
 :focus-visible { outline: 2px solid #2f5fd0; outline-offset: 2px; }
+/* 表のプルダウン:開いた選択肢が表の枠で切り取られて見えなくならないようにする */
+.dash-table-container .dash-spreadsheet-container .Select,
+.dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner td.dropdown { overflow: visible !important; }
+.dash-table-container .dash-spreadsheet-container { overflow: visible !important; }
+.dash-table-container .Select-menu-outer { z-index: 1000 !important; }
+.dash-table-container .Select-option { color: #18181b !important; background: #fff; }
+.dash-table-container .Select-option.is-focused { background: #eef3fc !important; }
