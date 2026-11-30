@@ -319,3 +319,33 @@ def test_import_tells_when_dates_are_another_month(repo):
     repo.save_slots(MONTH, [(D1, "AM")])
     n, notes = manager.import_availability(repo, MONTH, [{"name": "青木", "day": date(2026, 11, 8), "period": "AM"}])
     assert n == 0 and any("2026-11" in x and "対象月" in x for x in notes)
+
+
+def test_match_course_keeps_parenthesized_tool():
+    from scheduler.sheet_import import match_course
+    courses = {"z": "CG制作体験(Zbrush)", "m": "CG制作体験(Maya)",
+               "v": "動画編集（VFX）", "g": "動画編集（モーショングラフィック）"}
+    assert match_course("CG制作体験（Maya）", courses) == "m"
+    assert match_course("CG制作体験(Zbrush）", courses) == "z"
+    assert match_course("動画編集体験 (モーショングラフィック)", courses) == "g"
+    assert match_course("動画編集（VFX）体験", courses) == "v"
+
+
+def test_match_course_ambiguous_uses_teacher_courses():
+    from scheduler.sheet_import import match_course
+    courses = {"z": "CG制作体験(Zbrush)", "m": "CG制作体験(Maya)"}
+    assert match_course("CG制作体験", courses) is None
+    assert match_course("CG制作体験", courses, prefer={"m"}) == "m"
+    assert match_course("ゲームCG制作体験", courses, prefer={"m"}) == "m"
+
+
+def test_match_course_ignores_time_note_in_parens():
+    from scheduler.sheet_import import match_course
+    courses = {"p": "Pythonを使用してじゃんけんゲームをつくろう！", "c": "CG制作体験(Maya)"}
+    assert match_course("Pythonを使用してじゃんけんゲームをつくろう！(午後のみ)", courses) == "p"
+
+
+def test_match_course_tolerates_typo_in_parens():
+    from scheduler.sheet_import import match_course
+    courses = {"e": "esportsプロゲーマー体験(VAROLANT)", "d": "esports動画編集体験"}
+    assert match_course("esportsプロゲーマー体験\n＜VALORANT＞", courses) == "e"

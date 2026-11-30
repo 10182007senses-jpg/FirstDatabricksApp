@@ -276,14 +276,42 @@ def course_key(name) -> str:
     return re.sub(r"[^0-9a-zぁ-んァ-ヶ一-龠]", "", t).replace("体験", "").replace("授業", "")
 
 
-def match_course(name, courses: dict[str, str], cutoff: float = 0.8) -> str | None:
-    """早見表の授業名を、マスターの授業(ID -> 名前)に照合する。似ている度合いが cutoff 未満なら None。"""
-    key = course_key(name)
+PAREN = re.compile(r"[(（<＜](.*?)[)）>＞]")
+TIME_NOTE = re.compile(r"午前|午後|のみ|開催")
+
+
+def course_tag(name) -> str:
+    """かっこ書きの中身(Maya / Zbrush / VFX など)。「午前のみ」のような時間の注記は除く。"""
+    t = unicodedata.normalize("NFKC", str(name or "")).lower()
+    tags = [course_key(x) or re.sub(r"\s+", "", x) for x in PAREN.findall(t) if not TIME_NOTE.search(x)]
+    return "".join(tags)
+
+
+def match_course(name, courses: dict[str, str], cutoff: float = 0.8, prefer: set[str] | None = None) -> str | None:
+    """早見表の授業名を、マスターの授業(ID -> 名前)に照合する。
+
+    - かっこ書き(Maya / Zbrush など)が両方にあって違えば、別の授業とみなす
+    - いちばん似ている候補が複数あって決められなければ、prefer(講師の担当授業)の中から選ぶ。それでも決まらなければ None
+    - 似ている度合いが cutoff 未満なら None
+    """
+    key, tag = course_key(name), course_tag(name)
     if not key or not courses:
         return None
-    best_id, best = max(((cid, SequenceMatcher(None, course_key(n), key).ratio()) for cid, n in courses.items()),
-                        key=lambda x: x[1])
-    return best_id if best >= cutoff else None
+    scored = []
+    for cid, n in courses.items():
+        ctag = course_tag(n)
+        if tag and ctag and SequenceMatcher(None, tag, ctag).ratio() < 0.7:
+            continue  # かっこ書きが違う(Maya と Zbrush など)。「VALORANT」「VAROLANT」程度の書き違いは同じとみなす
+        score = SequenceMatcher(None, course_key(n), key).ratio()
+        if score >= cutoff:
+            scored.append((score + (0.01 if tag and tag == ctag else 0), cid))
+    if not scored:
+        return None
+    best = max(s for s, _ in scored)
+    top = [cid for s, cid in scored if s >= best - 0.005]
+    if len(top) > 1 and prefer:
+        top = [cid for cid in top if cid in prefer] or top
+    return top[0] if len(top) == 1 else None
 
 
 def is_quickref_sheet(title: str) -> bool:

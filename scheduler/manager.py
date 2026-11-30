@@ -400,6 +400,9 @@ def import_history_from_book(repo: Repo, book: dict[str, list[list]]) -> tuple[i
     teachers = repo.read("teacher")
     by_name = {_norm_name(t["name"]): t["teacher_id"] for t in teachers}
     courses = {c["course_id"]: c["name"] for c in repo.read("course")}
+    taught: dict = {}
+    for r in repo.read("teacher_course"):
+        taught.setdefault(r["teacher_id"], set()).add(r["course_id"])
     rooms = {sheet_import.norm(r["name"]).lower(): r["room_id"] for r in repo.read("room")}
     titles = [t for t in book if sheet_import.is_quickref_sheet(t)]
     if not titles:
@@ -409,7 +412,7 @@ def import_history_from_book(repo: Repo, book: dict[str, list[list]]) -> tuple[i
         rows = []
         for rec in sheet_import.parse_quickref(book[title], title):
             tid = _match_name(_norm_name(rec["teacher"]), by_name, set())
-            cid = sheet_import.match_course(rec["course"], courses)
+            cid = sheet_import.match_course(rec["course"], courses, prefer=taught.get(tid))
             if tid is None:
                 unknown_t.add(rec["teacher"])
             if cid is None:

@@ -72,7 +72,7 @@ def main() -> None:
     actual = set()
     for t in truth:
         tid = manager._match_name(manager._norm_name(t["teacher"]), by_name, set())
-        cid = sheet_import.match_course(t["course"], courses)
+        cid = sheet_import.match_course(t["course"], courses, prefer=ctx.teacher_courses.get(tid))
         rid = rooms.get(sheet_import.norm(t["room"]).lower())
         miss["講師"] += tid is None
         miss["授業"] += cid is None
