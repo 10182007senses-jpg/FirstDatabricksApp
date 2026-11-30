@@ -372,8 +372,8 @@ def test_plan_by_priority_keeps_must_rules(repo):
     assert all(len(v) == 1 for v in per_day.values())
 
 
-def test_other_candidates_are_listed_right_of_the_table(repo):
-    """出力する割り当て表の右に、代わりに担当できる講師(優先順位順)を書く。"""
+def test_free_teachers_are_listed_right_of_the_table(repo):
+    """出力する割り当て表の右に、その日に空いている講師の名前を書く(片方の枠だけなら印を付ける)。"""
     from io import BytesIO
 
     from openpyxl import load_workbook
@@ -381,24 +381,29 @@ def test_other_candidates_are_listed_right_of_the_table(repo):
     from scheduler import quickref
 
     ctx = repo.load(MONTH).ctx
-    am = slot_id_of(D4, "AM")
-    plan = [Assignment("a1", am, "c_illust", "t_02", "r_404")]  # 12/27 午前は青木も空いていない → 候補なし
-    assert solver.other_candidates(plan[0], plan, ctx) == []
-    plan = [Assignment("a1", slot_id_of(D4, "PM"), "c_anime", "t_01", "r_404")]
-    plan.append(Assignment("a2", am, "c_python", "t_03", "r_401"))
-    assert solver.other_candidates(plan[1], plan, ctx) == []
-    a = Assignment("a3", slot_id_of(D3, "PM"), "c_illust", "t_02", "r_404")
-    assert solver.other_candidates(a, [a], ctx) == []
-    a = Assignment("a4", slot_id_of(D1, "AM"), "c_python", "t_03", "r_401")
-    ctx.availability.add(("t_04", a.slot_id))
-    assert solver.other_candidates(a, [a], ctx) == ["t_04"]
+    # 12/6 の対応可能: 青木(終日) 上田(午前) 木村(午前) 小川(午後) 工藤(午後)
+    a = Assignment("a1", slot_id_of(D1, "AM"), "c_python", "t_03", "r_401")
+    assert solver.free_teachers(D1, [a], ctx) == ["小川(午後)", "工藤(午後)", "木村(午前)", "青木"]
 
     csv_text = manager.export_csv([a], ctx)
-    head, row = csv_text.lstrip("﻿").splitlines()[:2]
-    assert head.endswith(",他の候補講師") and row.endswith(",遠藤")
+    head, row = csv_text.lstrip("\ufeff").splitlines()[:2]
+    assert head.endswith(",その日に空いている講師") and row.endswith(",小川(午後)、工藤(午後)、木村(午前)、青木")
     ws = load_workbook(BytesIO(quickref.build_quickref([a], ctx))).active
-    cells = [c.value for r in ws.iter_rows() for c in r if c.value]
-    assert "他の候補講師" in cells and any(str(v).endswith(":遠藤") for v in cells)
+    cells = [str(c.value) for r in ws.iter_rows() for c in r if c.value]
+    assert "その日に空いている講師" in cells and "小川(午後)\n工藤(午後)\n木村(午前)\n青木" in cells
+
+
+def test_carried_courses_one_per_genre(repo):
+    """前回入れられなかった授業から、系統ごとに1つずつ先に入れる。担当できる講師がいなければ同じ系統の次の候補。"""
+    ctx = repo.load(MONTH).ctx
+    ctx.settings.per_slot_target = 2
+    plan = solver.generate(ctx)
+    d2 = {c for c, _ in courses_on(plan, ctx, D2)}
+    # 12/6 に入らなかった授業: アニメ(イラスト) Web(プログラミング) CG VFX エフェクト(VFX)
+    # 12/13 は加藤(月1日)のあと、プログラミング → Web、CG → CG。イラスト系はアニメの講師がいないので飛ばす
+    assert {"c_web", "c_cg", "c_unity"} <= d2
+    # 枠が埋まるので、12/6 に入ったイラスト(井上は空いている)は入らない
+    assert "c_illust" not in d2
 
 
 def test_import_priority_table(repo):

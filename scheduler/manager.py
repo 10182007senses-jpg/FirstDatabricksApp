@@ -496,12 +496,12 @@ def import_assignments_csv(repo: Repo, month: str, text: str) -> tuple[int, list
 def export_csv(assignments: list[Assignment], ctx: Context) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
-    # 右端に、その授業を代わりに担当できる講師(優先順位順)を並べる。先生が手で差し替えやすいように
-    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "理由", "他の候補講師"])
+    # 右端に、その日に空いている講師を並べる。先生は名前を見れば分かるので、差し替えに使う
+    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "理由", "その日に空いている講師"])
     for a in assignments:
         slot = ctx.slots.get(a.slot_id)
         if slot:
-            others = "、".join(ctx.teacher_name(t) for t in solver.other_candidates(a, assignments, ctx))
+            others = "、".join(solver.free_teachers(slot.day, assignments, ctx))
             w.writerow([slot.day.isoformat(), PERIOD_LABEL[slot.period], ctx.course_name(a.course_id),
                         ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id), a.reason, others])
     return "﻿" + buf.getvalue()

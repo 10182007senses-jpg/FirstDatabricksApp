@@ -707,7 +707,8 @@ def plan_tab(bundle):
         {"assignment_id": a.assignment_id, "slot_id": a.slot_id, "course_id": a.course_id,
          "teacher_id": a.teacher_id, "room_id": a.room_id, "reason": a.reason,
          "event": c.event_name(c.slots[a.slot_id].day) if a.slot_id in c.slots else "",
-         "others": "、".join(c.teacher_name(t) for t in solver.other_candidates(a, bundle.assignments, c))}
+         "others": "、".join(solver.free_teachers(c.slots[a.slot_id].day, bundle.assignments, c))
+         if a.slot_id in c.slots else ""}
         for a in bundle.assignments
     ]
     table = dash_table.DataTable(
@@ -719,8 +720,8 @@ def plan_tab(bundle):
             {"name": "講師", "id": "teacher_id", "presentation": "dropdown"},
             {"name": "教室", "id": "room_id", "presentation": "dropdown"},
             {"name": "理由", "id": "reason", "editable": False},
-            # 先生が講師を差し替えるときの候補(優先順位順)
-            {"name": "他の候補講師", "id": "others", "editable": False},
+            # 先生が講師を差し替えるときに見る(名前を見れば分かる)
+            {"name": "その日に空いている講師", "id": "others", "editable": False},
         ],
         dropdown={
             # 開催枠から外れた枠の行(古いデータ)も、ID のままではなく分かる名前で出す
@@ -982,7 +983,7 @@ MASTERS = [
      "表にない授業は後回しになります。",
      [("course_id", "体験授業", "ref:course", True), ("rank", "優先度", "int", True)]),
     ("teacher_priority", "講師の優先順位", "授業ごとに、どの講師から先に入れるか(1 がいちばん優先)。"
-     "案の表と早見表の右に出る「他の候補講師」もこの順です。",
+     "",
      [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
       ("rank", "優先順位", "int", True)]),
     ("teacher_course", "講師×授業", "どの講師がどの体験授業を担当できるか(1つの授業を複数の講師が担当します)。",

@@ -171,7 +171,9 @@ def generate_by_priority(ctx: Context) -> list[Assignment]:
     1. 月に1日しか空いていない講師を、その日に先に入れる(その講師の授業のうち優先度の高いもの)
     2. その日に優先して入れたい系統の授業を、授業の優先度順に。各授業は講師の優先順位で一番上の人
     3. ほかの系統の授業も同じように
-    2日目以降は、各グループの中で「前の開催日に入れられなかった授業」を先にする。
+    2日目以降は 2・3 の前に、前の開催日に入れられなかった授業から系統ごとに1つずつ入れる
+    (優先する系統 → ほかの系統)。続けて入れられなかった回数が多い授業ほど先。
+    その授業を担当できる講師がいなければ、同じ系統の次の候補を試す。
     講師は1日1つの授業。午前と午後の両方空いていれば、同じ授業・同じ教室で両方に入れる。
     """
     st = _State(ctx)
@@ -185,7 +187,7 @@ def generate_by_priority(ctx: Context) -> list[Assignment]:
             for c in cs:
                 if c in ctx.courses:
                     teachers_of[c].append(t)
-    placed_prev: set[str] | None = None  # 前の開催日に入った授業
+    missed: dict[str, int] = defaultdict(int)  # 授業 -> 続けて入れられなかった開催日の数
 
     for day in days:
         day_slots = [s.slot_id for s in ctx.sorted_slots() if s.day == day]
@@ -218,25 +220,40 @@ def generate_by_priority(ctx: Context) -> list[Assignment]:
 
         def course_key(c: str) -> tuple:
             in_focus = 0 if focus and ctx.genre_of(c) == focus else 1
-            carried = 0 if placed_prev is not None and c not in placed_prev else 1
-            return (in_focus, carried) + ctx.course_order(c)
+            return (in_focus,) + ctx.course_order(c)
+
+        def place_course(c: str) -> bool:
+            if all(len(st.rooms[s]) >= limit for s in day_slots):
+                return False
+            return any(try_place(t, c) for t in sorted(teachers_of.get(c, []), key=lambda t: ctx.teacher_order(c, t)))
 
         # 1. 月に1日しか空いていない講師
         for t in sorted((t for t in monthly if teacher_slots(t)), key=lambda t: ctx.teacher_name(t)):
             mine = [c for c in ctx.teacher_courses.get(t, ()) if c in regular]
             # 同じ順位なら、その講師がいつも受け持つ授業を先に
-            for c in sorted(mine, key=lambda c: course_key(c)[:3] + (-ctx.history_score(t, c),) + course_key(c)[3:]):
+            for c in sorted(mine, key=lambda c: course_key(c)[:2] + (-ctx.history_score(t, c),) + course_key(c)[2:]):
                 if try_place(t, c):
+                    break
+
+        # 繰り越し: 前の開催日に入れられなかった授業から、系統ごとに1つずつ
+        carried = sorted((c for c in regular if missed[c] > 0), key=lambda c: (-missed[c],) + course_key(c))
+        genres: list = []
+        for c in sorted(carried, key=course_key):  # 系統の順: 優先する系統 → 優先度の高い授業がある系統
+            if ctx.genre_of(c) not in genres:
+                genres.append(ctx.genre_of(c))
+        for g in genres:
+            if any(ctx.genre_of(c) == g for c in placed_today):
+                continue
+            for c in (c for c in carried if ctx.genre_of(c) == g):
+                if place_course(c):
                     break
 
         # 2・3. 優先する系統 → ほかの系統。授業の優先度順、講師の優先順位順
         for c in sorted(regular, key=course_key):
-            if all(len(st.rooms[s]) >= limit for s in day_slots):
-                break
-            for t in sorted(teachers_of.get(c, []), key=lambda t: ctx.teacher_order(c, t)):
-                if try_place(t, c):
-                    break
-        placed_prev = placed_today
+            if c not in placed_today:
+                place_course(c)
+        for c in regular:
+            missed[c] = 0 if c in placed_today else missed[c] + 1
 
     result = _improve_rooms(st.assignments, ctx)
     return sorted(result, key=lambda a: (ctx.slots[a.slot_id].day, a.slot_id, ctx.room_name(a.room_id)))
@@ -267,6 +284,25 @@ def other_candidates(a: Assignment, assignments: list[Assignment], ctx: Context)
            if a.course_id in cs and t in ctx.teachers and ctx.teachers[t].active
            and (t, a.slot_id) in ctx.availability and t not in busy and t != a.teacher_id]
     return sorted(out, key=lambda t: ctx.teacher_order(a.course_id, t))
+
+
+def free_teachers(day, assignments: list[Assignment], ctx: Context) -> list[str]:
+    """その日に対応可能なのに、まだどの授業にも入っていない講師(名前順)。
+    午前だけ・午後だけ空いている講師には「(午前)」「(午後)」を付ける。表の右に書いて、先生が差し替えに使う。"""
+    from .models import PERIOD_LABEL
+
+    day_slots = {s.slot_id: s.period for s in ctx.slots.values() if s.day == day}
+    busy = {a.teacher_id for a in assignments if a.slot_id in day_slots}
+    periods: dict[str, set[str]] = defaultdict(set)
+    for t, sid in ctx.availability:
+        if sid in day_slots and t in ctx.teachers and ctx.teachers[t].active and t not in busy:
+            periods[t].add(day_slots[sid])
+    out = []
+    for t in sorted(periods, key=ctx.teacher_name):
+        mark = "" if len(periods[t]) == len(set(day_slots.values())) else \
+            f"({PERIOD_LABEL[next(iter(periods[t]))]})"
+        out.append(ctx.teacher_name(t) + mark)
+    return out
 
 
 def generate_by_score(ctx: Context) -> list[Assignment]:
