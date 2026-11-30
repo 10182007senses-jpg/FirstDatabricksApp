@@ -5,6 +5,7 @@
 - 1日 = 4行のかたまり。B列 日付、C列 曜日、D列 イベント名・時間帯・集合時間
 - E列から: 1列に体験授業を2つ(上下)。各授業は「授業名」の行と「講師名 教室」の行
 - 午前か午後の片方だけの授業には「※午前のみ」「※午後のみ」を付ける
+- 表の右に「他の候補講師」の列。授業ごとに、代わりに担当できる講師を優先順位順に書く(先生が直しやすいように)
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from .models import Assignment, Context
+from .solver import other_candidates
 
 WEEKDAY = "月火水木金土日"
 FONT = "メイリオ"
@@ -54,8 +56,27 @@ def day_courses(assignments: list[Assignment], ctx: Context) -> dict:
     return out
 
 
+def day_candidates(assignments: list[Assignment], ctx: Context) -> dict:
+    """日付 -> [「授業名:候補の講師、…」]。午前と午後の両方の候補をまとめる。"""
+    by_id = {a.assignment_id: a for a in assignments}
+    out: dict = {}
+    for day, rows in day_courses(assignments, ctx).items():
+        lines = []
+        for name, _, _, ids in rows:
+            seen: list[str] = []
+            for i in sorted(ids):
+                for t in other_candidates(by_id[i], assignments, ctx):
+                    if t not in seen:
+                        seen.append(t)
+            if seen:
+                lines.append(f"{name.splitlines()[0]}:" + "、".join(ctx.teacher_name(t) for t in seen))
+        out[day] = lines
+    return out
+
+
 def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     by_day = day_courses(assignments, ctx)
+    candidates = day_candidates(assignments, ctx)
     # 枠だけあって割り当てのない日も、日付の行は出す
     for s in ctx.slots.values():
         by_day.setdefault(s.day, [])
@@ -82,6 +103,8 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.merge_cells(start_row=3, start_column=2, end_row=3, end_column=4)
     put(3, first, "1日最大2つ　選べる体験授業", size=26)
     ws.merge_cells(start_row=3, start_column=first, end_row=3, end_column=last)
+    extra = last + 1  # 他の候補講師の列
+    put(3, extra, "他の候補講師", size=18)
     ws.row_dimensions[3].height = 69
 
     row = 4
@@ -106,6 +129,10 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
             else:
                 put(top, col, None)
                 put(top + 1, col, None)
+        cand = put(row, extra, "\n".join(candidates.get(day, [])) or None, size=12)
+        cand.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+        cand.font = Font(name=FONT, size=12)
+        ws.merge_cells(start_row=row, start_column=extra, end_row=row + 3, end_column=extra)
         for r, h in zip(range(row, row + 4), (87.75, 36, 87.75, 36)):
             ws.row_dimensions[r].height = h
         row += 4
@@ -116,6 +143,7 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.column_dimensions["D"].width = 52.9
     for col in range(first, last + 1):
         ws.column_dimensions[ws.cell(row=1, column=col).column_letter].width = 55
+    ws.column_dimensions[ws.cell(row=1, column=extra).column_letter].width = 60
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

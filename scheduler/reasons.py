@@ -31,6 +31,19 @@ def build_facts(a: Assignment, assignments: list[Assignment], ctx: Context) -> l
     else:
         facts.append(f"講師の対応可能{len(offered)}枠のうちの1つ")
 
+    # 先生の手順(優先度の表)
+    if ctx.settings.use_priority_order:
+        offered_days = {ctx.slots[s].day for s in offered}
+        if len(offered_days) == 1:
+            facts.append("月に1日しか空いていない講師のため、この日に優先して入れた")
+        focus = ctx.day_focus.get(slot.day)
+        if focus and genre == focus:
+            facts.append(f"この日に優先して入れたい系統({ctx.genre_name(focus)})")
+        if a.course_id in ctx.course_rank:
+            facts.append(f"授業の優先度{ctx.course_rank[a.course_id]}")
+        if (a.course_id, a.teacher_id) in ctx.teacher_rank:
+            facts.append(f"この授業の講師の優先順位{ctx.teacher_rank[(a.course_id, a.teacher_id)]}番目")
+
     # 教室(R2・R3・R9)
     fit = [r for r in ctx.rooms if not rules.missing_software(ctx, r, a.course_id, slot.day)]
     soft = "・".join(ctx.software.get(s, s) for s in sorted(ctx.course_software.get(a.course_id, ())))

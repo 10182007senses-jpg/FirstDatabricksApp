@@ -118,7 +118,7 @@ def container_diagram() -> None:
           ["開催枠・イベント名・対応可能日・使えない教室、", "シートの取り込み、割り当て案の作成と",
            "ルール判定、理由・連絡文の下書き"], CONTAINER)
     s.box(740, 500, 310, 150, "データの取り込み", "Container: Google Apps Script",
-          ["フォーム送信時・シート更新時に、", "availability_raw / sheet_raw へ書き込む"], CONTAINER)
+          ["調整共有シートの更新時に、", "sheet_raw へ書き込む"], CONTAINER)
     s.cylinder(740, 760, 310, 170, "テーブル群", "Container: Delta Lake / Unity Catalog",
                ["マスター11種・開催枠・開催日・月次データ6種、", "フォーム回答・週の目安・設定",
                 "(スキーマ workspace.trial_class_scheduler)"])

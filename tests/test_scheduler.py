@@ -203,13 +203,6 @@ def test_import_availability_csv(repo):
     assert any("山田" in x for x in notes) and any("12/7" in x for x in notes)
 
 
-def test_import_from_form_raw_table(repo):
-    repo.insert("availability_raw", [
-        {"received_at": "2026-10-20T10:00:00", "teacher_name": "木村", "day": D4, "period": "午後"}])
-    n, _ = manager.import_availability_from_form(repo, MONTH)
-    assert n == 1 and repo.load(MONTH).ctx.availability == {("t_07", slot_id_of(D4, "PM"))}
-
-
 def test_import_past_assignments_and_check(repo):
     text = "日付,時間帯,体験授業,講師,教室\n2026-12-06,午前,デジタルイラスト体験,青木,404\n" \
            "2026-12-06,午前,3DCGモデリング体験,木村,401\n"
@@ -243,7 +236,7 @@ def test_polish_reasons_and_messages_with_llm(repo):
             import json
             return json.dumps({item["id"]: f"{item['講師']}の都合に合わせました。" for item in json.loads(user)},
                               ensure_ascii=False)
-        return user.replace("お疲れさまです。", "いつもありがとうございます。")
+        return user.replace("いつもお世話になっております。", "いつもありがとうございます。")
 
     client = llm.LLMClient(transport=transport)
     manager.create_plan(repo, MONTH)
@@ -256,7 +249,10 @@ def test_polish_reasons_and_messages_with_llm(repo):
 
     manager.confirm(repo, MONTH)
     assert manager.create_messages(repo, MONTH, "鈴木", client) == []
-    assert any("いつもありがとうございます。" in m.body for m in repo.load(MONTH).messages)
+    msgs = repo.load(MONTH).messages
+    assert any("いつもありがとうございます。" in m.body for m in msgs if m.kind == "hp")
+    # 講師への依頼メールは先生の決まった形のまま(AI で変えない)
+    assert all(m.body.endswith("どうぞ、引き続きよろしくお願いいたします。") for m in msgs if m.kind == "notice")
     assert all(not any(n in p for n in names) for p in prompts)
 
 
@@ -303,3 +299,118 @@ def test_llm_uses_ai_gateway_for_uc_model_service(monkeypatch):
     llm.LLMClient("databricks-gpt-oss-20b").complete("s", "u", [])
     assert calls[-1][0].endswith("/serving-endpoints/databricks-gpt-oss-20b/invocations")
     assert "model" not in calls[-1][1]
+
+
+def test_notice_mail_follows_teachers_format(repo):
+    """依頼メールは件名・本文とも広報の先生の形(講師朝礼・授業時間はどの授業も同じ)。"""
+    manager.create_plan(repo, MONTH)
+    manager.confirm(repo, MONTH)
+    assert manager.create_messages(repo, MONTH, "竹内") == []
+    b = repo.load(MONTH)
+    notice = next(m for m in b.messages if m.kind == "notice")
+    assert notice.subject == f"【確認後ご返信願い】{int(MONTH[5:])}月の体験授業依頼日について"
+    assert notice.body.startswith(f"{b.ctx.teacher_name(notice.teacher_id)}先生\n\nお世話になります。\n竹内です。")
+    assert "体験授業の日程は、ご回答いただいた日程から調整しております。" in notice.body
+    both = [m for m in b.messages if m.kind == "notice" and "【午前・午後】" in m.body]
+    assert both and "講師朝礼:10:10/13:10\n　授業時間:10:20～11:50／13:30～15:00" in both[0].body
+
+
+# ------------------------------------------------------------ 先生の手順(優先度の表)で組む
+
+def courses_on(plan, ctx, day):
+    return {(a.course_id, a.teacher_id) for a in plan if ctx.slots[a.slot_id].day == day}
+
+
+def test_monthly_only_teacher_goes_first_on_that_day(repo):
+    """月に1日しか空いていない講師(加藤:12/13 午後のみ)は、その日に先に入れる。"""
+    ctx = repo.load(MONTH).ctx
+    assert solver.monthly_only_teachers(ctx) == {"t_06"}
+    plan = solver.generate(ctx)
+    assert ("c_unity", "t_06") in courses_on(plan, ctx, D2)
+    a = next(a for a in plan if a.teacher_id == "t_06")
+    assert "月に1日しか空いていない" in " / ".join(reasons.build_facts(a, plan, ctx))
+
+
+def test_focus_genre_of_the_day_comes_first(repo):
+    """その日に優先して入れたい系統の授業を、授業の優先度より先に入れる。"""
+    repo.save_day_focus(MONTH, {D1: "g_cg"})
+    ctx = repo.load(MONTH).ctx
+    ctx.settings.per_slot_target = 1
+    plan = solver.generate(ctx)
+    # 1枠1授業のとき、12/6 午前には優先度6位の CG が入る(午後は CG の木村が空いていないので別の授業)
+    assert [(a.course_id, a.teacher_id) for a in plan if a.slot_id == slot_id_of(D1, "AM")] == [("c_cg", "t_07")]
+
+
+def test_teacher_priority_decides_who_teaches(repo):
+    """同じ授業を担当できる講師が複数いれば、講師の優先順位が上の人を選ぶ。"""
+    ctx = repo.load(MONTH).ctx
+    assert ("c_illust", "t_01") in courses_on(solver.generate(ctx), ctx, D4)  # 青木が1番
+    repo.replace("teacher_priority", [{"course_id": "c_illust", "teacher_id": "t_02", "rank": 1},
+                                      {"course_id": "c_illust", "teacher_id": "t_01", "rank": 2}])
+    ctx = repo.load(MONTH).ctx
+    on_d4 = courses_on(solver.generate(ctx), ctx, D4)
+    assert ("c_illust", "t_02") in on_d4 and ("c_illust", "t_01") not in on_d4
+
+
+def test_courses_left_out_last_time_come_first(repo):
+    """前の開催日に入れられなかった授業を、次の開催日で先に入れる。"""
+    ctx = repo.load(MONTH).ctx
+    ctx.settings.per_slot_target = 1
+    plan = solver.generate(ctx)
+    assert {c for c, _ in courses_on(plan, ctx, D1)} == {"c_illust"}
+    assert "c_illust" not in {c for c, _ in courses_on(plan, ctx, D2)}  # 井上も空いているが、前回入った授業は後回し
+
+
+def test_plan_by_priority_keeps_must_rules(repo):
+    ctx = repo.load(MONTH).ctx
+    plan = solver.generate(ctx)
+    assert plan and rules.check_must(plan, ctx) == []
+    # 講師は1日1つの授業
+    per_day = {}
+    for a in plan:
+        per_day.setdefault((ctx.slots[a.slot_id].day, a.teacher_id), set()).add(a.course_id)
+    assert all(len(v) == 1 for v in per_day.values())
+
+
+def test_other_candidates_are_listed_right_of_the_table(repo):
+    """出力する割り当て表の右に、代わりに担当できる講師(優先順位順)を書く。"""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from scheduler import quickref
+
+    ctx = repo.load(MONTH).ctx
+    am = slot_id_of(D4, "AM")
+    plan = [Assignment("a1", am, "c_illust", "t_02", "r_404")]  # 12/27 午前は青木も空いていない → 候補なし
+    assert solver.other_candidates(plan[0], plan, ctx) == []
+    plan = [Assignment("a1", slot_id_of(D4, "PM"), "c_anime", "t_01", "r_404")]
+    plan.append(Assignment("a2", am, "c_python", "t_03", "r_401"))
+    assert solver.other_candidates(plan[1], plan, ctx) == []
+    a = Assignment("a3", slot_id_of(D3, "PM"), "c_illust", "t_02", "r_404")
+    assert solver.other_candidates(a, [a], ctx) == []
+    a = Assignment("a4", slot_id_of(D1, "AM"), "c_python", "t_03", "r_401")
+    ctx.availability.add(("t_04", a.slot_id))
+    assert solver.other_candidates(a, [a], ctx) == ["t_04"]
+
+    csv_text = manager.export_csv([a], ctx)
+    head, row = csv_text.lstrip("﻿").splitlines()[:2]
+    assert head.endswith(",他の候補講師") and row.endswith(",遠藤")
+    ws = load_workbook(BytesIO(quickref.build_quickref([a], ctx))).active
+    cells = [c.value for r in ws.iter_rows() for c in r if c.value]
+    assert "他の候補講師" in cells and any(str(v).endswith(":遠藤") for v in cells)
+
+
+def test_import_priority_table(repo):
+    rows = [
+        ["体験授業", "授業の優先度", "講師1", "講師2"],
+        ["デジタルイラスト体験", 2, "井上", "青木先生"],
+        ["Pythonプログラミング体験", 1, "遠藤/上田", None],
+        ["存在しない授業", 3, "青木", None],
+    ]
+    counts, notes = manager.import_priorities(repo, rows)
+    assert counts == {"course_priority": 2, "teacher_priority": 4}
+    assert any("存在しない授業" in n for n in notes)
+    ctx = repo.load(MONTH).ctx
+    assert ctx.course_rank == {"c_illust": 2, "c_python": 1}
+    assert ctx.teacher_rank[("c_illust", "t_02")] == 1 and ctx.teacher_rank[("c_python", "t_03")] == 2

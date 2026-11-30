@@ -6,10 +6,11 @@ LLM に頼むのは前後のあいさつ文だけで、日程ブロックは [[S
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from . import llm
-from .models import Assignment, Context
+from .models import PERIOD_LABEL, Assignment, Context
 from .solver import new_id
 
 PLACEHOLDER = "[[SCHEDULE]]"
@@ -34,12 +35,37 @@ def _ordered(assignments: list[Assignment], ctx: Context) -> list[Assignment]:
     return sorted(assignments, key=lambda a: (ctx.slots[a.slot_id].day, ctx.slots[a.slot_id].period))
 
 
+# 講師朝礼と授業時間はどの授業も同じ
+TIMES = {"AM": ("10:10", "10:20～11:50"), "PM": ("13:10", "13:30～15:00")}
+WEEKDAY = "月火水木金土日"
+
+
+def day_block(day, periods: set[str], ctx: Context) -> str:
+    """依頼メールの1日分。例:
+
+    12/13(日)TECH.C.オープンキャンパス
+     
+    【午前・午後】
+    　講師朝礼:10:10/13:10
+    　授業時間:10:20～11:50／13:30～15:00
+    """
+    order = [p for p in ("AM", "PM") if p in periods]
+    label = "・".join(PERIOD_LABEL[p] for p in order)
+    return (f"{day.month}/{day.day}({WEEKDAY[day.weekday()]}){ctx.event_name(day)}\n"
+            " \n"
+            f"【{label}】\n"
+            f"　講師朝礼:{'/'.join(TIMES[p][0] for p in order)}\n"
+            f"　授業時間:{'／'.join(TIMES[p][1] for p in order)}")
+
+
 def teacher_schedule(teacher_id: str, assignments: list[Assignment], ctx: Context) -> list[str]:
-    mine = [a for a in assignments if a.teacher_id == teacher_id and a.slot_id in ctx.slots]
-    return [
-        f"・{ctx.slots[a.slot_id].label} {ctx.course_name(a.course_id)}({ctx.room_name(a.room_id)}教室)"
-        for a in _ordered(mine, ctx)
-    ]
+    """講師の依頼日を1日ずつのかたまりにする。"""
+    days: dict = {}
+    for a in assignments:
+        if a.teacher_id == teacher_id and a.slot_id in ctx.slots:
+            slot = ctx.slots[a.slot_id]
+            days.setdefault(slot.day, set()).add(slot.period)
+    return [day_block(d, ps, ctx) for d, ps in sorted(days.items())]
 
 
 def hp_schedule(assignments: list[Assignment], ctx: Context) -> list[str]:
@@ -59,14 +85,16 @@ def _templates(ctx: Context, sender: str) -> dict[str, tuple[str, str]]:
     m = _month_label(ctx)
     sign = f"広報 {sender}" if sender else "広報担当"
     return {
+        # 広報の先生がふだん送っている依頼メールの形
         "notice": (
-            f"【体験授業】{m}のご担当日のお知らせ",
-            "{name}先生\n\nお疲れさまです。" + sign + "です。\n"
-            f"{m}のオープンキャンパス体験授業について、日程のご回答をありがとうございました。\n"
-            "下記の日程でご担当をお願いいたします。\n\n"
+            f"【確認後ご返信願い】{m}の体験授業依頼日について",
+            "{name}先生\n\nお世話になります。\n" + (sender or "広報") + "です。\n\n"
+            f"お待たせいたしました。\n{m}の体験授業依頼日について、以下日程でご依頼させていただきたく"
+            "ご連絡させていただきました。\n\n"
             f"{PLACEHOLDER}\n\n"
-            "ご都合が悪くなった場合や、内容に誤りがある場合はお知らせください。\n"
-            "どうぞよろしくお願いいたします。\n\n" + sign,
+            "体験授業の日程は、ご回答いただいた日程から調整しております。\n"
+            "確認後、ご返信の程お願い致します。\n\n"
+            "どうぞ、引き続きよろしくお願いいたします。",
         ),
         "thanks": (
             f"【体験授業】{m}の日程ご回答のお礼",
@@ -109,7 +137,9 @@ def build_messages(assignments: list[Assignment], ctx: Context, sender: str = ""
                    client: llm.LLMClient | None = None) -> list[Message]:
     """確定した割り当てから、講師ごと・HP業者宛ての下書きを作る。"""
     # あいさつ文は種類ごとに1回だけ整える(講師名と日程はそのあとで差し込む)
-    templates = {k: (subj, _polish(body, ctx, client)) for k, (subj, body) in _templates(ctx, sender).items()}
+    # 依頼メール(notice)は先生の決まった形なので整えない
+    templates = {k: (subj, body if k == "notice" else _polish(body, ctx, client))
+                 for k, (subj, body) in _templates(ctx, sender).items()}
     out: list[Message] = []
     placed = {a.teacher_id for a in assignments}
     offered = {t for (t, s) in ctx.availability if s in ctx.slots and t in ctx.teachers}
@@ -118,7 +148,7 @@ def build_messages(assignments: list[Assignment], ctx: Context, sender: str = ""
         kind = "notice" if teacher_id in placed else "thanks"
         subject, body = templates[kind]
         body = body.replace("{name}", ctx.teacher_name(teacher_id).removesuffix("先生"))
-        body = body.replace(PLACEHOLDER, "\n".join(teacher_schedule(teacher_id, assignments, ctx)))
+        body = body.replace(PLACEHOLDER, "\n\n".join(teacher_schedule(teacher_id, assignments, ctx)))
         out.append(Message(new_id(), teacher_id, kind, subject, body))
 
     if assignments:
@@ -140,10 +170,11 @@ def verify_messages(messages: list[Message], assignments: list[Assignment], ctx:
         if msg is None or msg.kind != "notice":
             problems.append(f"{ctx.teacher_name(teacher_id)}宛ての対応日のお知らせがありません")
             continue
-        for line in all_lines[teacher_id]:
-            if line not in msg.body:
-                problems.append(f"{ctx.teacher_name(teacher_id)}宛て:「{line[1:]}」が連絡文にありません")
-        if msg.body.count("\n・") != len(all_lines[teacher_id]):
+        for block in all_lines[teacher_id]:
+            if block not in msg.body:
+                head = block.splitlines()[0]
+                problems.append(f"{ctx.teacher_name(teacher_id)}宛て:「{head}」の日程が連絡文と合いません")
+        if len(re.findall(r"^\d{1,2}/\d{1,2}\(.\)", msg.body, re.M)) != len(all_lines[teacher_id]):
             problems.append(f"{ctx.teacher_name(teacher_id)}宛て:連絡文の日程の数が割り当てと合いません")
     for teacher_id, msg in by_teacher.items():
         if msg.kind == "notice" and teacher_id not in placed:

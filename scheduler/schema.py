@@ -30,6 +30,10 @@ TABLES: dict[str, list[tuple[str, str]]] = {
         ("capacity", "INT"), ("note", "STRING"),
     ],
     "teacher_course": [("teacher_id", "STRING"), ("course_id", "STRING")],
+    # 先生からもらう優先度の表。シートを取り込み直しても消えないように、体験授業一覧とは別のテーブルに置く
+    # rank は 1 がいちばん優先
+    "course_priority": [("course_id", "STRING"), ("rank", "INT")],
+    "teacher_priority": [("course_id", "STRING"), ("teacher_id", "STRING"), ("rank", "INT")],
     "software": [("software_id", "STRING"), ("name", "STRING")],
     "course_software": [("course_id", "STRING"), ("software_id", "STRING")],
     "room": [("room_id", "STRING"), ("name", "STRING"), ("usable", "BOOLEAN")],
@@ -44,6 +48,8 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     ],
     "slot": [("slot_id", "STRING"), ("day", "DATE"), ("period", "STRING"), ("week_key", "STRING")],
     "event": [("day", "DATE"), ("event_name", "STRING")],
+    # その日に優先して入れたい系統(ジャンル)
+    "day_focus": [("day", "DATE"), ("genre_id", "STRING")],
     # ---- 毎月発生するデータ
     "adjustment": [("adjustment_id", "STRING"), ("target_month", "STRING"), ("status", "STRING")],
     "availability": [("adjustment_id", "STRING"), ("teacher_id", "STRING"), ("slot_id", "STRING")],

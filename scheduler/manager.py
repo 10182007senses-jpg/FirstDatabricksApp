@@ -305,17 +305,6 @@ def import_availability(repo: Repo, month: str, records: list[dict], replace: bo
     return len(pairs) - before, notes
 
 
-def import_availability_from_form(repo: Repo, month: str) -> tuple[int, list[str]]:
-    """Apps Script が書き込んだフォーム回答(availability_raw)から取り込む。"""
-    first, last = month_range(month)
-    raw = repo.read("availability_raw", "day >= ? AND day <= ?", [first, last])
-    if not raw:
-        return 0, ["この月のフォーム回答はまだ届いていません"]
-    return import_availability(
-        repo, month, [{"name": r["teacher_name"], "day": r["day"], "period": r["period"],
-                       "email": r.get("teacher_email")} for r in raw])
-
-
 def import_availability_from_book(repo: Repo, month: str, book: dict[str, list[list]]) -> tuple[int, list[str]]:
     """フォームの回答のスプレッドシート(Excel)から取り込む。"""
     rows = sheet_import.pick_sheet(book, sheet_import.FORM_SHEET) or next(iter(book.values()), [])
@@ -378,6 +367,40 @@ def import_masters_from_sheet_raw(repo: Repo) -> tuple[dict[str, int], list[str]
     if not book:
         raise ValueError("調整共有シートの内容がまだ届いていません(Apps Script の設定を確認してください)")
     return import_masters_from_book(repo, book)
+
+
+def import_priorities(repo: Repo, rows: list[list]) -> tuple[dict[str, int], list[str]]:
+    """先生からもらう優先度の表(授業の優先度・授業ごとの講師の優先順位)を取り込む。"""
+    courses = {r["course_id"]: r["name"] for r in repo.read("course")}
+    teachers = {r["teacher_id"]: r["name"] for r in repo.read("teacher")}
+    if not courses:
+        raise ValueError("先に調整共有シート(体験授業一覧)を取り込んでください")
+    course_rows, teacher_rows, notes = sheet_import.parse_priority_rows(rows, courses, teachers)
+    repo.replace("course_priority", course_rows)
+    repo.replace("teacher_priority", teacher_rows)
+    known = {(r["teacher_id"], r["course_id"]) for r in repo.read("teacher_course")}
+    for r in teacher_rows:
+        if (r["teacher_id"], r["course_id"]) not in known:
+            notes.append(f"{teachers[r['teacher_id']]}は体験授業一覧で「{courses[r['course_id']]}」の"
+                         "担当になっていないため、案には入りません")
+    return {"course_priority": len(course_rows), "teacher_priority": len(teacher_rows)}, notes
+
+
+def import_priorities_from_upload(repo: Repo, filename: str, content: bytes) -> tuple[dict[str, int], list[str]]:
+    if filename.lower().endswith(".xlsx"):
+        book = sheet_import.read_workbook(content)
+        rows = sheet_import.pick_sheet(book, sheet_import.PRIORITY_SHEET) or next(iter(book.values()), [])
+    else:
+        for enc in ("utf-8-sig", "cp932"):
+            try:
+                text = content.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            raise ValueError("CSV の文字コードを読み取れません(UTF-8 か Shift_JIS で保存してください)")
+        rows = list(csv.reader(io.StringIO(text)))
+    return import_priorities(repo, rows)
 
 
 def parse_availability_csv(text: str) -> list[dict]:
@@ -473,10 +496,12 @@ def import_assignments_csv(repo: Repo, month: str, text: str) -> tuple[int, list
 def export_csv(assignments: list[Assignment], ctx: Context) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "理由"])
+    # 右端に、その授業を代わりに担当できる講師(優先順位順)を並べる。先生が手で差し替えやすいように
+    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "理由", "他の候補講師"])
     for a in assignments:
         slot = ctx.slots.get(a.slot_id)
         if slot:
+            others = "、".join(ctx.teacher_name(t) for t in solver.other_candidates(a, assignments, ctx))
             w.writerow([slot.day.isoformat(), PERIOD_LABEL[slot.period], ctx.course_name(a.course_id),
-                        ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id), a.reason])
+                        ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id), a.reason, others])
     return "﻿" + buf.getvalue()

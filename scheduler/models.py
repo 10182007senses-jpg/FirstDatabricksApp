@@ -122,6 +122,8 @@ class Settings:
     w_fill: int = 10  # 枠を目安まで埋める
     w_balance: int = 3  # 特定の講師に偏らせない
     w_history: int = 40  # 過去の早見表でよくある「講師と授業」の組・よく開く授業を優先する
+    # 1: 先生の手順(優先度の表)で組む / 0: Should の点数で組む(以前の方法)
+    use_priority_order: int = 1
     stale_days: int = 180  # ソフト情報の確認日がこれより古ければ警告
     reserve_months: tuple[int, ...] = (3,)  # 空き教室を残す月
     reserve_rooms: int = 1  # 残す教室数
@@ -129,6 +131,7 @@ class Settings:
     INT_FIELDS = (
         "per_slot_target", "per_slot_max", "w_r5", "w_r6", "w_r8",
         "w_r10", "w_fill", "w_balance", "w_history", "stale_days", "reserve_rooms",
+        "use_priority_order",
     )
 
 
@@ -149,6 +152,9 @@ class Context:
     course_room_order: dict[tuple[str, str], int] = field(default_factory=dict)  # (授業, 教室) -> 書かれた順
     room_alternatives: list[RoomAlternative] = field(default_factory=list)
     events: dict[date, str] = field(default_factory=dict)  # 開催日 -> イベント名
+    day_focus: dict[date, str] = field(default_factory=dict)  # 開催日 -> 優先して入れたい系統
+    course_rank: dict[str, int] = field(default_factory=dict)  # 授業 -> 優先度(1 が最優先)
+    teacher_rank: dict[tuple[str, str], int] = field(default_factory=dict)  # (授業, 講師) -> 優先順位
     room_software: list[RoomSoftware] = field(default_factory=list)
     slots: dict[str, Slot] = field(default_factory=dict)
     availability: set[tuple[str, str]] = field(default_factory=set)  # (teacher_id, slot_id)
@@ -203,6 +209,16 @@ class Context:
                     return MAIN
                 found = BACKUP
         return found
+
+    def course_order(self, course_id: str) -> tuple:
+        """授業の優先度の並べ替え用。表にない授業は後ろ(過去によく開いた授業を先に)。"""
+        return (self.course_rank.get(course_id, 10_000), -self.history_courses.get(course_id, 0),
+                self.course_name(course_id))
+
+    def teacher_order(self, course_id: str, teacher_id: str) -> tuple:
+        """その授業での講師の優先順位の並べ替え用。表にない講師は後ろ(過去によく受け持った講師を先に)。"""
+        return (self.teacher_rank.get((course_id, teacher_id), 10_000),
+                -self.history_pairs.get((teacher_id, course_id), 0), self.teacher_name(teacher_id))
 
     def event_name(self, day: date) -> str:
         return self.events.get(day, "")

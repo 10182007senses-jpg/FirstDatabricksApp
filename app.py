@@ -21,7 +21,7 @@ import dash_mantine_components as dmc
 from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import llm, manager, messages, quickref, sample_data, sheet_import
+from scheduler import llm, manager, messages, quickref, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
 from scheduler.rules import week_label
@@ -334,6 +334,7 @@ def _mark_dirty(*_):
 # 先生が直せる入力が変わったら「保存していない変更あり」にする(画面を作り直したときは変わらない)
 for _input in [
     Input({"type": "slot", "key": ALL}, "checked"), Input({"type": "event", "day": ALL}, "value"),
+    Input({"type": "focus", "day": ALL}, "value"),
     Input({"type": "av", "t": ALL, "s": ALL}, "checked"),
     # 表は、先生が編集・行の削除をしたときだけ変わる data_timestamp を見る
     Input("blocks-table", "data_timestamp"), Input("targets-table", "data_timestamp"),
@@ -406,6 +407,7 @@ def slot_card(bundle):
     c = bundle.ctx
     year, month = int(bundle.month[:4]), int(bundle.month[5:7])
     picked = set(c.slots)
+    genre_options = [{"label": g.name, "value": g.genre_id} for g in sorted(c.genres.values(), key=lambda g: g.name)]
     head = dmc.TableThead(dmc.TableTr([dmc.TableTh(w, style={"textAlign": "center"}) for w in WEEKDAYS]))
     rows = []
     for week in calendar.Calendar(firstweekday=0).monthdatescalendar(year, month):
@@ -423,6 +425,9 @@ def slot_card(bundle):
                              checked=slot_id_of(d, "PM") in picked),
                 dmc.TextInput(id={"type": "event", "day": d.isoformat()}, value=c.event_name(d),
                               placeholder="イベント名", size="xs", **{"aria-label": f"{d.month}/{d.day}のイベント名"}),
+                dmc.Select(id={"type": "focus", "day": d.isoformat()}, data=genre_options, value=c.day_focus.get(d),
+                           placeholder="優先する系統", size="xs", clearable=True,
+                           **{"aria-label": f"{d.month}/{d.day}に優先して入れたい系統"}),
             ], gap=4), style={"verticalAlign": "top"}))
         rows.append(dmc.TableTr(cells))
     table = dmc.Table([head, dmc.TableTbody(rows)], withTableBorder=True, withColumnBorders=True,
@@ -436,7 +441,8 @@ def slot_card(bundle):
             button("開催枠を保存", "slots-save", primary=True),
         ], gap="xs"),
         step="1",
-        hint="開催する日の午前・午後にチェックを入れ、早見表のイベント名(例:ゲームお仕事体験W)を書きます。"
+        hint="開催する日の午前・午後にチェックを入れ、早見表のイベント名(例:ゲームお仕事体験W)と、"
+             "その日に優先して入れたい系統を選びます。"
              "授業は 10:20〜11:50/13:30〜15:00。3・7・8月は平日も選べます。",
     )
 
@@ -455,9 +461,10 @@ def pick_slots(_w, _c, ids):
 @app.callback(*NOTICE, Input("slots-save", "n_clicks"),
               State({"type": "slot", "key": ALL}, "checked"), State({"type": "slot", "key": ALL}, "id"),
               State({"type": "event", "day": ALL}, "value"), State({"type": "event", "day": ALL}, "id"),
+              State({"type": "focus", "day": ALL}, "value"), State({"type": "focus", "day": ALL}, "id"),
               *MONTH_STATE, prevent_initial_call=True)
 @action
-def save_slots(_, values, ids, names, name_ids, year, month):
+def save_slots(_, values, ids, names, name_ids, focus, focus_ids, year, month):
     mk = month_key(year, month)
     picks = [(date.fromisoformat(i["key"][:10]), i["key"][11:]) for v, i in zip(values, ids) if v]
     days = {d for d, _ in picks}
@@ -465,6 +472,8 @@ def save_slots(_, values, ids, names, name_ids, year, month):
               if date.fromisoformat(i["day"]) in days}
     removed = manager.change_slots(repo, mk, picks)
     repo.save_events(mk, events)
+    repo.save_day_focus(mk, {date.fromisoformat(i["day"]): g for g, i in zip(focus, focus_ids)
+                             if date.fromisoformat(i["day"]) in days})
     notes = []
     if removed["assignment"]:
         manual = f"(うち手で直した行{removed['manual']}件)" if removed["manual"] else ""
@@ -502,22 +511,15 @@ def availability_card(bundle):
     return section(
         "講師の対応可能日",
         dmc.Group([
-            button("フォームの回答を取り込む", "av-form"),
             upload_button("av-upload", "回答の Excel / CSV を選ぶ", accept=".xlsx,.csv"),
         ], gap="xs", mb="sm"),
         *body,
         button("対応可能日を保存", "av-save", primary=True) if slots else None,
         step="2",
-        hint=f"Googleフォームの回答(開催日ごとに午前午後/午前のみ/午後のみ/対応不可)を取り込みます。"
+        hint=f"Googleフォームの回答をスプレッドシートから Excel か CSV で書き出して選びます"
+             f"(開催日ごとに午前午後/午前のみ/午後のみ/対応不可)。フォームからの自動取り込みはしません。"
              f"講師はメールアドレス、なければ名前で照合します。現在 {len(c.availability)} 件。",
     )
-
-
-@app.callback(*NOTICE, Input("av-form", "n_clicks"), *MONTH_STATE, prevent_initial_call=True)
-@action
-def import_form(_, year, month):
-    n, notes = manager.import_availability_from_form(repo, month_key(year, month))
-    return done(availability_result(n), "success" if n else "warning", notes)
 
 
 def availability_result(n: int) -> str:
@@ -704,7 +706,8 @@ def plan_tab(bundle):
     data = [
         {"assignment_id": a.assignment_id, "slot_id": a.slot_id, "course_id": a.course_id,
          "teacher_id": a.teacher_id, "room_id": a.room_id, "reason": a.reason,
-         "event": c.event_name(c.slots[a.slot_id].day) if a.slot_id in c.slots else ""}
+         "event": c.event_name(c.slots[a.slot_id].day) if a.slot_id in c.slots else "",
+         "others": "、".join(c.teacher_name(t) for t in solver.other_candidates(a, bundle.assignments, c))}
         for a in bundle.assignments
     ]
     table = dash_table.DataTable(
@@ -716,6 +719,8 @@ def plan_tab(bundle):
             {"name": "講師", "id": "teacher_id", "presentation": "dropdown"},
             {"name": "教室", "id": "room_id", "presentation": "dropdown"},
             {"name": "理由", "id": "reason", "editable": False},
+            # 先生が講師を差し替えるときの候補(優先順位順)
+            {"name": "他の候補講師", "id": "others", "editable": False},
         ],
         dropdown={
             # 開催枠から外れた枠の行(古いデータ)も、ID のままではなく分かる名前で出す
@@ -732,7 +737,7 @@ def plan_tab(bundle):
         style_data_conditional=[
             {"if": {"row_index": i}, "backgroundColor": "#fff4e6", "borderLeft": "3px solid #fd7e14"}
             for i, row in enumerate(data) if row["assignment_id"] in flagged
-        ] + [{"if": {"column_id": ["reason", "event"]}, "color": MUTED}],
+        ] + [{"if": {"column_id": ["reason", "event", "others"]}, "color": MUTED}],
         style_cell_conditional=[
             {"if": {"column_id": "slot_id"}, "minWidth": "150px"},
             {"if": {"column_id": "event"}, "minWidth": "130px"},
@@ -740,6 +745,7 @@ def plan_tab(bundle):
             {"if": {"column_id": "teacher_id"}, "minWidth": "120px"},
             {"if": {"column_id": "room_id"}, "minWidth": "90px"},
             {"if": {"column_id": "reason"}, "minWidth": "340px"},
+            {"if": {"column_id": "others"}, "minWidth": "200px"},
         ],
         **TABLE_STYLE,
     )
@@ -972,6 +978,13 @@ MASTERS = [
       ("valid_until", "期限", "date", True), ("note", "メモ", "text", True)]),
     ("teacher", "講師", "体験授業一覧の講師名から取り込みます。メールアドレスはフォーム回答の照合で覚えます。",
      [("name", "名前", "text", False), ("active", "在籍中", "bool", False), ("email", "メールアドレス", "text", False)]),
+    ("course_priority", "授業の優先度", "先生からもらう優先度の表。1 がいちばん優先。案はこの順に入れます。"
+     "表にない授業は後回しになります。",
+     [("course_id", "体験授業", "ref:course", True), ("rank", "優先度", "int", True)]),
+    ("teacher_priority", "講師の優先順位", "授業ごとに、どの講師から先に入れるか(1 がいちばん優先)。"
+     "案の表と早見表の右に出る「他の候補講師」もこの順です。",
+     [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
+      ("rank", "優先順位", "int", True)]),
     ("teacher_course", "講師×授業", "どの講師がどの体験授業を担当できるか(1つの授業を複数の講師が担当します)。",
      [("teacher_id", "講師", "ref:teacher", False), ("course_id", "体験授業", "ref:course", False)]),
     ("course_room", "授業×教室", "体験授業一覧の「優先して入れる教室」「予備教室」。優先→予備の順に使います。",
@@ -1047,12 +1060,15 @@ def master_tab(bundle):
                 button("シートの内容を取り込む", "master-sheet", primary=True),
                 upload_button("master-upload", "調整共有シートの Excel を選ぶ", accept=".xlsx"),
                 upload_button("history-upload", "過去の早見表の Excel を選ぶ", accept=".xlsx"),
+                upload_button("priority-upload", "優先度の表(Excel / CSV)を選ぶ", accept=".xlsx,.csv"),
                 demo,
             ], gap="xs"),
             hint="「体験授業一覧」(授業・講師・必要なソフト・優先教室・予備教室・定員)と「教室」(教室ごとのソフト)を読み込みます。"
                  "講師・授業・教室を直すときは、スプレッドシートを直してから取り込み直してください。系統の設定は残ります。"
                  "過去の早見表を取り込むと、案を作るとき「その講師がいつも受け持つ授業」「よく開く授業」を優先します"
-                 "(調整共有シートを取り込んでから選んでください)。",
+                 "(調整共有シートを取り込んでから選んでください)。"
+                 "優先度の表は「体験授業|授業の優先度|講師1|講師2|…」の形(講師は優先順位の高い順に左から)。"
+                 "案はこの表の順に組みます。",
         ),
         # 保存して画面を読み直しても、開いていたタブに戻る
         dmc.Tabs([dmc.TabsList(tabs)] + panels, id="master-tabs", value="course", persistence=True,
@@ -1092,6 +1108,12 @@ def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
                     row[field] = date.fromisoformat(text) if text else None
                 except ValueError:
                     raise ValueError(f"{n}行目の「{title}」は 2027-02-28 の形で入れてください(入力:{value})")
+            elif kind == "int":
+                text = str(value if value is not None else "").strip()
+                try:
+                    row[field] = int(float(text)) if text else None
+                except ValueError:
+                    raise ValueError(f"{n}行目の「{title}」は数字で入れてください(入力:{value})")
             else:
                 row[field] = str(value).strip() if value not in (None, "") else None
         required = [f for f, _, k, _ in spec if k.startswith("ref:") or (k == "text" and f == "name")]
@@ -1149,6 +1171,17 @@ def import_history_upload(contents):
     return done(f"過去の割り当てを{n}件取り込みました。次に案を作るときから使います。", "success" if n else "warning", notes)
 
 
+@app.callback(*NOTICE, Input("priority-upload", "contents"), State("priority-upload", "filename"),
+              prevent_initial_call=True)
+@action
+def import_priority_upload(contents, filename):
+    """先生からもらう優先度の表(授業の優先度・授業ごとの講師の優先順位)を取り込む。"""
+    counts, notes = manager.import_priorities_from_upload(repo, filename or "", upload_bytes(contents))
+    return done(f"優先度の表を取り込みました:授業{counts['course_priority']}件、"
+                f"講師の優先順位{counts['teacher_priority']}件。次に案を作るときから使います。",
+                "warning" if notes else "success", notes)
+
+
 @app.callback(*NOTICE, Input("demo-seed", "submit_n_clicks"), *MONTH_STATE, prevent_initial_call=True)
 @action
 def seed_demo(_, year, month):
@@ -1164,6 +1197,8 @@ def seed_demo(_, year, month):
 # ================================================================ 設定
 
 SETTING_LABELS = [
+    ("use_priority_order", "案の作り方(1:先生の手順 / 0:点数)",
+     "1 は優先度の表の順(月1日だけの講師 → その日の系統 → 授業の優先度 → 講師の優先順位)。重みは 0 のときだけ使います"),
     ("per_slot_target", "1枠あたりの授業数の目安", "この数までは積極的に埋めます"),
     ("per_slot_max", "1枠あたりの授業数の上限", "これを超えては入れません"),
     ("w_r5", "重み:同じ系統が2週続けて空かない(R5)", ""),

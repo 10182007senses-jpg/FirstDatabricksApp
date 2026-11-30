@@ -373,3 +373,60 @@ def guess_genre(course_name: str) -> str | None:
         if any(w in text for w in words):
             return genre
     return None
+
+
+# ---------------------------------------------------------------- 先生からもらう優先度の表
+
+PRIORITY_SHEET = "優先度"
+
+
+def parse_priority_rows(rows: list[list], courses: dict[str, str], teachers: dict[str, str]
+                        ) -> tuple[list[dict], list[dict], list[str]]:
+    """優先度の表を読む。
+
+    見出しの行に「体験授業」と「優先度」の列があり、その右の列に講師名を優先順位の高い順に並べる形。
+    例: | 体験授業 | 授業の優先度 | 講師1 | 講師2 | 講師3 |
+        | ゲーム制作体験 | 1 | 青木 | 井上 | |
+    1つのセルに「青木/井上」と書いてあれば、書かれた順を優先順位とみなす。
+    courses は 授業ID -> 名前、teachers は 講師ID -> 名前。
+    (course_priority の行, teacher_priority の行, 注意点) を返す。
+    """
+    head = next((i for i, r in enumerate(rows) if any("体験授業" in norm(v) for v in r)
+                 and any("優先" in norm(v) for v in r)), None)
+    if head is None:
+        raise ValueError("見出しの行(「体験授業」と「優先度」の列がある行)が見つかりません")
+    header = [norm(v) for v in rows[head]]
+    c_col = next(i for i, v in enumerate(header) if "体験授業" in v)
+    r_col = next(i for i, v in enumerate(header) if "優先" in v and "講師" not in v and i != c_col)
+    t_cols = [i for i in range(len(header)) if i not in (c_col, r_col) and i > min(c_col, r_col)]
+    by_teacher = {norm_name(n): t for t, n in teachers.items()}
+    course_rows, teacher_rows, notes = [], [], []
+    seen: set[str] = set()
+    for n, row in enumerate(rows[head + 1:], start=head + 2):
+        name = cell(row, c_col)
+        if not norm(name):
+            continue
+        cid = match_course(name, courses)
+        if cid is None:
+            notes.append(f"{n}行目「{name}」は体験授業一覧にないため読み飛ばしました")
+            continue
+        if cid in seen:
+            notes.append(f"{n}行目「{name}」は2回目なので読み飛ばしました")
+            continue
+        seen.add(cid)
+        rank = cell(row, r_col)
+        try:
+            course_rows.append({"course_id": cid, "rank": int(float(rank))})
+        except (TypeError, ValueError):
+            if norm(rank):
+                notes.append(f"{n}行目「{name}」の優先度「{rank}」が数字ではありません")
+        order = 0
+        for i in t_cols:
+            for tname in split_list(cell(row, i)):
+                tid = by_teacher.get(norm_name(tname))
+                if tid is None:
+                    notes.append(f"{n}行目の講師「{tname}」は体験授業一覧にいないため読み飛ばしました")
+                    continue
+                order += 1
+                teacher_rows.append({"course_id": cid, "teacher_id": tid, "rank": order})
+    return course_rows, teacher_rows, notes
