@@ -349,3 +349,36 @@ def test_match_course_tolerates_typo_in_parens():
     from scheduler.sheet_import import match_course
     courses = {"e": "esportsプロゲーマー体験(VAROLANT)", "d": "esports動画編集体験"}
     assert match_course("esportsプロゲーマー体験\n＜VALORANT＞", courses) == "e"
+
+
+NEW_COURSE_ROWS = [
+    ["体験授業 マスター一覧"],
+    ["No.", "体験授業名", "分野", "講師名", "必要な教室環境/ソフト", "優先して入れる教室", "予備教室", "定員目安", "備考・準備事項"],
+    [1, "ゲーム制作体験", "ゲーム", "遠藤先生", "Unity", "101", "なし", "-", ""],
+    [2, "ゲーム制作体験", "ゲーム", "青木先生", "Unity", "101", "102", "-", ""],
+    [3, "手描きイラスト体験", "クリエイター", "上田先生", "なし", "201", "なし", 8, ""],
+    [4, "CG制作体験(Maya)", "クリエイター", "井上先生", "Unity", "102", "なし", "-", ""],
+]
+PRIORITY_ROWS = [
+    [None, None, "ゲーム", "クリエイター"],
+    [None, 1, "ゲーム制作体験", "手描きイラスト体験"],
+    [None, 2, "CG制作類", "CG制作類"],
+]
+
+
+def test_new_shared_sheet_with_genre_column_and_teacher_order(repo):
+    """「分野」列から系統を作り、同じ授業なら上の行の講師ほど優先。「優先度」シートも一緒に読む。"""
+    counts, notes = manager.import_masters_from_book(
+        repo, {"体験授業一覧": NEW_COURSE_ROWS, "教室": ROOM_ROWS, "優先度": PRIORITY_ROWS})
+    assert counts["course_priority"] == 4
+    ctx = repo.load(MONTH).ctx
+    game = sheet_import.stable_id("c", "ゲーム制作体験")
+    cg = sheet_import.stable_id("c", "CG制作体験(Maya)")
+    g_game, g_cre = sheet_import.stable_id("g", "ゲーム"), sheet_import.stable_id("g", "クリエイター")
+    assert {g.name for g in ctx.genres.values()} == {"ゲーム", "クリエイター"}
+    assert ctx.genre_of(game) == g_game and ctx.genre_of(cg) == g_cre
+    endo, aoki = sheet_import.stable_id("t", "遠藤"), sheet_import.stable_id("t", "青木")
+    assert ctx.teacher_rank[(game, endo)] == 1 and ctx.teacher_rank[(game, aoki)] == 2
+    assert ctx.course_genres(cg) == {g_game, g_cre} and ctx.rank_in(cg, g_game) == 2
+    assert ctx.course_rooms[game] == {sheet_import.stable_id("r", "101"): MAIN,
+                                      sheet_import.stable_id("r", "102"): "backup"}

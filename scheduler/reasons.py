@@ -10,7 +10,7 @@ import json
 from collections import Counter
 
 from . import llm, rules
-from .models import MAIN, PERIOD_LABEL, Assignment, Context
+from .models import MAIN, PERIOD_LABEL, UNLISTED, Assignment, Context
 
 
 def build_facts(a: Assignment, assignments: list[Assignment], ctx: Context) -> list[str]:
@@ -32,17 +32,21 @@ def build_facts(a: Assignment, assignments: list[Assignment], ctx: Context) -> l
         facts.append(f"講師の対応可能{len(offered)}枠のうちの1つ")
 
     # 先生の手順(優先度の表)
-    if ctx.settings.use_priority_order:
-        offered_days = {ctx.slots[s].day for s in offered}
-        if len(offered_days) == 1:
-            facts.append("月に1日しか空いていない講師のため、この日に優先して入れた")
-        focus = ctx.day_focus.get(slot.day)
-        if focus and genre == focus:
-            facts.append(f"この日に優先して入れたい系統({ctx.genre_name(focus)})")
-        if a.course_id in ctx.course_rank:
-            facts.append(f"授業の優先度{ctx.course_rank[a.course_id]}")
-        if (a.course_id, a.teacher_id) in ctx.teacher_rank:
-            facts.append(f"この授業の講師の優先順位{ctx.teacher_rank[(a.course_id, a.teacher_id)]}番目")
+    if len({ctx.slots[s].day for s in offered}) == 1:
+        facts.append("月に1日しか空いていない講師のため、この日に優先して入れた")
+    focus = ctx.day_focus.get(slot.day)
+    if focus and focus in ctx.course_genres(a.course_id):
+        rank = ctx.rank_in(a.course_id, focus)
+        facts.append(f"この日に優先して入れたい系統({ctx.genre_name(focus)})"
+                     + (f"の{rank}位" if rank != UNLISTED else ""))
+    else:
+        ranks = sorted((ctx.rank_in(a.course_id, g), ctx.genre_name(g)) for g in ctx.course_genres(a.course_id)
+                       if ctx.rank_in(a.course_id, g) != UNLISTED)
+        if ranks:
+            facts.append(f"{ranks[0][1]}の優先度{ranks[0][0]}位")
+    if (a.course_id, a.teacher_id) in ctx.teacher_rank:
+        n = ctx.teacher_rank[(a.course_id, a.teacher_id)]
+        facts.append("この授業でいちばん優先する講師" if n == 1 else f"この授業の講師の優先順位{n}番目")
 
     # 教室(R2・R3・R9)
     fit = [r for r in ctx.rooms if not rules.missing_software(ctx, r, a.course_id, slot.day)]
@@ -74,24 +78,23 @@ def build_facts(a: Assignment, assignments: list[Assignment], ctx: Context) -> l
     # 講師の回数(R8)
     count = Counter(x.teacher_id for x in assignments)
     if count[a.teacher_id] == 1:
-        facts.append("この講師の今月の割り当てを確保(R8)")
+        facts.append("この講師の今月ただ1つの割り当て(R8)")
 
     # 系統(R5・F9)
     coverage = rules.genre_coverage(assignments, ctx)
     without = [x for x in assignments if x.assignment_id != a.assignment_id]
     gaps_without = set(rules.r5_gaps(rules.genre_coverage(without, ctx), ctx))
     if any(g == genre for g, _, _ in gaps_without - set(rules.r5_gaps(coverage, ctx))):
-        facts.append(f"{ctx.genre_name(genre)}系が2週続けて空かないようにするため(R5)")
+        facts.append(f"この授業で{ctx.genre_name(genre)}系が2週続けて空かずに済んでいる(R5)")
     for g, subs in sorted(ctx.substitutes.items()):
         if genre in subs and g in ctx.genres and ctx.genres[g].r5_target and coverage.get((week, g), 0) == 0:
             facts.append(
-                f"{ctx.genre_name(g)}系の授業を入れられない週のため、"
-                f"近い系統の{ctx.genre_name(genre)}系で代わりにした(F9)")
+                f"{ctx.genre_name(g)}系の授業がない週に、近い系統の{ctx.genre_name(genre)}系が入っている(F9)")
 
     # 週の目安(R6)
     target = ctx.week_targets.get((week, genre))
     if target:
-        facts.append(f"この週の目安({ctx.genre_name(genre)}系{target}コマ)に合わせた(R6)")
+        facts.append(f"この週の目安({ctx.genre_name(genre)}系{target}コマ)の1つ(R6)")
 
     seen: set[str] = set()
     return [f for f in facts if not (f in seen or seen.add(f))]

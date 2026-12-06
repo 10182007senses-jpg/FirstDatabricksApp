@@ -8,7 +8,10 @@
 - 画面からアップロードした Excel ファイル(.xlsx)
 
 読み取る表(調整共有シート):
-- 「体験授業一覧」: No. / 体験授業名 / 講師名 / 必要な教室環境/ソフト / 優先して入れる教室 / 予備教室 / 定員目安 / 備考・準備事項
+- 「体験授業一覧」: No. / 体験授業名 / 分野 / 講師名 / 必要な教室環境/ソフト / 優先して入れる教室 / 予備教室 / 定員目安 / 備考・準備事項
+                  (列は見出しの名前で探す。「分野」がない古い形も読める)。
+                  1行に講師1人。同じ授業なら上の行の講師ほど優先(先生の運用)
+- 「優先度」     : 横に系統(分野)、縦に順位。マスに授業名(「/」区切りは同じ順位、「○○類」は授業のまとまり)
 - 「教室」       : No. / 教室名 / 必要な教室環境/ソフト(その教室に入っているソフト。「使用しない」なら使わない教室)
 """
 from __future__ import annotations
@@ -26,6 +29,20 @@ from .models import BACKUP, MAIN
 COURSE_SHEET = "体験授業一覧"
 ROOM_SHEET = "教室"
 FORM_SHEET = "フォームの回答"
+PRIORITY_SHEET = "優先度"
+
+# 体験授業一覧の列(見出しの名前 -> 古い形での位置)。見出しに名前がなければ古い位置を使う
+COURSE_COLUMNS = {"title": ("体験授業名", 1), "genre": ("分野", None), "teacher": ("講師名", 2),
+                  "software": ("必要な教室環境", 3), "main": ("優先して入れる教室", 4), "backup": ("予備教室", 5),
+                  "capacity": ("定員", 6), "note": ("備考", 7)}
+
+
+def course_columns(header: list) -> dict[str, int | None]:
+    names = [norm(v) for v in header]
+    out = {}
+    for key, (label, old) in COURSE_COLUMNS.items():
+        out[key] = next((i for i, v in enumerate(names) if label in v), old)
+    return out
 
 NONE_WORDS = {"", "なし", "-", "ー", "―", "使用しない"}
 
@@ -101,6 +118,7 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
     """
     existing = existing or {}
     result = MasterImport()
+    col = course_columns(course_rows[find_header(course_rows)])
     notes = result.notes
 
     # ---- 教室とソフト
@@ -134,30 +152,44 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
     unknown_rooms: set[str] = set()
 
     h = find_header(course_rows)
+    def at(row, key):
+        return cell(row, col[key]) if col[key] is not None else None
+
+    genres = {g["genre_id"]: g for g in existing.get("genre", [])}
+    teacher_order: dict[str, list[str]] = {}  # 授業 -> 講師(上の行から)
     for row in course_rows[h + 1:]:
-        title = str(cell(row, 1) or "").strip()
+        title = str(at(row, "title") or "").strip()
         if not title:
             continue
         key = norm(title)
         cid = stable_id("c", key)
+        genre_name = norm(at(row, "genre"))
+        genre_id = None
+        if genre_name and genre_name not in NONE_WORDS:
+            genre_id = stable_id("g", genre_name)
+            genres.setdefault(genre_id, {"genre_id": genre_id, "name": genre_name, "r5_target": True})
         if cid not in courses:
-            cap = norm(cell(row, 6))
-            courses[cid] = {"course_id": cid, "name": re.sub(r"\s+", " ", title), "genre_id": old_genre.get(key),
+            cap = norm(at(row, "capacity"))
+            courses[cid] = {"course_id": cid, "name": re.sub(r"\s+", " ", title),
+                            "genre_id": genre_id or old_genre.get(key),
                             "capacity": int(cap) if cap.isdigit() else None,
-                            "note": str(cell(row, 7) or "").strip()}
-        for person in split_list(cell(row, 2)):
+                            "note": str(at(row, "note") or "").strip()}
+        for person in split_list(at(row, "teacher")):
             name = norm_name(person)
             tid = stable_id("t", name)
             teachers[tid] = {"teacher_id": tid, "name": name, "active": True, "email": old_email.get(name)}
             teacher_course.add((tid, cid))
-        for soft in split_list(cell(row, 3)):
+            order = teacher_order.setdefault(cid, [])
+            if tid not in order:
+                order.append(tid)
+        for soft in split_list(at(row, "software")):
             sid = stable_id("s", soft_key(soft))
             if sid in room_soft_ids:
                 course_software.add((cid, sid))
             else:
                 unchecked.add(soft)  # 教室シートに載っていないソフト・機材は、R2 で判定できない
-        for col, priority in ((4, MAIN), (5, BACKUP)):
-            for room in split_rooms(cell(row, col), list(room_by_name)):
+        for field_key, priority in (("main", MAIN), ("backup", BACKUP)):
+            for room in split_rooms(at(row, field_key), list(room_by_name)):
                 rid = room_by_name.get(room)
                 if rid is None:
                     unknown_rooms.add(room)
@@ -179,7 +211,12 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
         "course_software": [{"course_id": c, "software_id": s} for c, s in sorted(course_software)],
         "course_room": [{"course_id": c, "room_id": r, "priority": p, "sort_order": i}
                         for (c, r), (p, i) in sorted(course_room.items())],
+        # 同じ授業なら、体験授業一覧で上の行の講師ほど優先
+        "teacher_priority": [{"course_id": c, "teacher_id": t, "rank": i}
+                             for c, ts in sorted(teacher_order.items()) for i, t in enumerate(ts, start=1)],
     }
+    if col["genre"] is not None:
+        result.tables["genre"] = sorted(genres.values(), key=lambda g: g["name"])
     if unchecked:
         notes.append("教室シートに載っていないため、教室の判定(R2)に使えないソフト・機材:"
                      + "、".join(sorted(unchecked)) + "。教室シートに足すと判定に使えます")
@@ -375,58 +412,78 @@ def guess_genre(course_name: str) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------- 先生からもらう優先度の表
+# ---------------------------------------------------------------- 優先度(系統ごとの授業の順位)
 
-PRIORITY_SHEET = "優先度"
+def _group_members(label: str, courses: dict[str, str], listed: set[str]) -> list[str]:
+    """「CG制作類」「動画編集体験類」のような、授業のまとまりに入る授業。
 
-
-def parse_priority_rows(rows: list[list], courses: dict[str, str], teachers: dict[str, str]
-                        ) -> tuple[list[dict], list[dict], list[str]]:
-    """優先度の表を読む。
-
-    見出しの行に「体験授業」と「優先度」の列があり、その右の列に講師名を優先順位の高い順に並べる形。
-    例: | 体験授業 | 授業の優先度 | 講師1 | 講師2 | 講師3 |
-        | ゲーム制作体験 | 1 | 青木 | 井上 | |
-    1つのセルに「青木/井上」と書いてあれば、書かれた順を優先順位とみなす。
-    courses は 授業ID -> 名前、teachers は 講師ID -> 名前。
-    (course_priority の行, teacher_priority の行, 注意点) を返す。
+    【仮】名前の「類」「制作」「体験」の前の言葉(CG・動画編集)を含む授業。
+    ただし、表のほかのマスに授業名で載っている授業(esports動画編集体験 など)は除く。
     """
-    head = next((i for i, r in enumerate(rows) if any("体験授業" in norm(v) for v in r)
-                 and any("優先" in norm(v) for v in r)), None)
+    word = re.split(r"制作|体験|類", unicodedata.normalize("NFKC", label))[0].strip().lower()
+    if not word:
+        return []
+    return [cid for cid, n in courses.items()
+            if word in unicodedata.normalize("NFKC", n).lower() and cid not in listed]
+
+
+def parse_priority_sheet(rows: list[list], courses: dict[str, str], genres: dict[str, str]
+                         ) -> tuple[list[dict], list[str]]:
+    """調整共有シート「優先度」を読む。
+
+    横に系統の名前(ゲーム / クリエイター / IT …)、その下の行に順位(1, 2, 3 …)とマスごとの授業名。
+    - 1つのマスに「A/B」と書いてあれば、AとBは同じ順位
+    - 「CG制作類」のように「類」で終わるマスは、授業のまとまり(_group_members)
+    - 同じ授業が同じ系統に2回載っていれば、よいほうの順位を使う
+    - 1つの授業が別の系統にも載っていれば、両方の系統で使う
+    courses は 授業ID -> 名前、genres は 系統ID -> 名前。(course_priority の行, 注意点) を返す。
+    """
+    head = None
+    for i, row in enumerate(rows):
+        hits = [j for j, v in enumerate(row) if norm(v) and norm(v) in {norm(n) for n in genres.values()}]
+        if len(hits) >= 2:
+            head = i
+            break
     if head is None:
-        raise ValueError("見出しの行(「体験授業」と「優先度」の列がある行)が見つかりません")
-    header = [norm(v) for v in rows[head]]
-    c_col = next(i for i, v in enumerate(header) if "体験授業" in v)
-    r_col = next(i for i, v in enumerate(header) if "優先" in v and "講師" not in v and i != c_col)
-    t_cols = [i for i in range(len(header)) if i not in (c_col, r_col) and i > min(c_col, r_col)]
-    by_teacher = {norm_name(n): t for t, n in teachers.items()}
-    course_rows, teacher_rows, notes = [], [], []
-    seen: set[str] = set()
-    for n, row in enumerate(rows[head + 1:], start=head + 2):
-        name = cell(row, c_col)
-        if not norm(name):
+        raise ValueError("「優先度」シートに系統の名前(体験授業一覧の「分野」)が並んだ行が見つかりません")
+    by_name = {norm(n): g for g, n in genres.items()}
+    genre_cols = {j: by_name[norm(v)] for j, v in enumerate(rows[head]) if norm(v) in by_name}
+    notes: list[str] = []
+    cells: list[tuple[str, int, str]] = []  # (系統, 順位, マスの1項目)
+    for row in rows[head + 1:]:
+        rank = next((v for v in row[:min(genre_cols)] if isinstance(v, (int, float))
+                     or (isinstance(v, str) and v.strip().isdigit())), None)
+        if rank is None:
             continue
-        cid = match_course(name, courses)
+        for j, g in genre_cols.items():
+            for item in re.split(r"[/／]", str(cell(row, j) or "")):
+                if norm(item):
+                    cells.append((g, int(rank), item.strip()))
+
+    best: dict[tuple[str, str], int] = {}
+    listed: set[str] = set()
+    groups = []
+    for g, rank, item in cells:
+        if norm(item).endswith("類"):
+            groups.append((g, rank, item))
+            continue
+        cid = match_course(item, courses)
         if cid is None:
-            notes.append(f"{n}行目「{name}」は体験授業一覧にないため読み飛ばしました")
+            notes.append(f"優先度「{item.splitlines()[0]}」({genres[g]} {rank}位)は体験授業一覧にない授業のため読み飛ばしました")
             continue
-        if cid in seen:
-            notes.append(f"{n}行目「{name}」は2回目なので読み飛ばしました")
+        listed.add(cid)
+        if (g, cid) in best and best[(g, cid)] != rank:
+            notes.append(f"「{courses[cid]}」は{genres[g]}の{best[(g, cid)]}位と{rank}位の両方にあります。"
+                         f"{min(rank, best[(g, cid)])}位として扱います【先生に確認】")
+        best[(g, cid)] = min(rank, best.get((g, cid), rank))
+    for g, rank, item in groups:
+        members = _group_members(item, courses, listed)
+        if not members:
+            notes.append(f"優先度「{item}」に当てはまる授業が見つかりません")
             continue
-        seen.add(cid)
-        rank = cell(row, r_col)
-        try:
-            course_rows.append({"course_id": cid, "rank": int(float(rank))})
-        except (TypeError, ValueError):
-            if norm(rank):
-                notes.append(f"{n}行目「{name}」の優先度「{rank}」が数字ではありません")
-        order = 0
-        for i in t_cols:
-            for tname in split_list(cell(row, i)):
-                tid = by_teacher.get(norm_name(tname))
-                if tid is None:
-                    notes.append(f"{n}行目の講師「{tname}」は体験授業一覧にいないため読み飛ばしました")
-                    continue
-                order += 1
-                teacher_rows.append({"course_id": cid, "teacher_id": tid, "rank": order})
-    return course_rows, teacher_rows, notes
+        notes.append(f"「{item}」({genres[g]} {rank}位)は次の授業として扱います【仮】:"
+                     + "、".join(sorted(courses[c] for c in members)))
+        for cid in members:
+            best[(g, cid)] = min(rank, best.get((g, cid), rank))
+    rows_out = [{"genre_id": g, "course_id": c, "rank": r} for (g, c), r in sorted(best.items())]
+    return rows_out, notes

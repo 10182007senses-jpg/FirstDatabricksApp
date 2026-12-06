@@ -270,8 +270,9 @@ class Repo:
         for r in self.read("teacher_course"):
             ctx.teacher_courses.setdefault(r["teacher_id"], set()).add(r["course_id"])
         for r in self.read("course_priority"):
-            if r["rank"] is not None:
-                ctx.course_rank[r["course_id"]] = int(r["rank"])
+            if r["rank"] is not None and r.get("genre_id"):
+                key = (r["genre_id"], r["course_id"])
+                ctx.genre_rank[key] = min(int(r["rank"]), ctx.genre_rank.get(key, int(r["rank"])))
         for r in self.read("teacher_priority"):
             if r["rank"] is not None:
                 ctx.teacher_rank[(r["course_id"], r["teacher_id"])] = int(r["rank"])

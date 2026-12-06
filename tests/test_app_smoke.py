@@ -103,9 +103,9 @@ def test_settings_store_only_changes_and_reset(app_module):
 
     repo = app_module.repo
     s = Settings()
-    s.w_r5 = 99
+    s.stale_days = 99
     repo.save_settings(s)
-    assert [r["setting_key"] for r in repo.read("app_setting")] == ["w_r5"]  # 変えた項目だけ
+    assert [r["setting_key"] for r in repo.read("app_setting")] == ["stale_days"]  # 変えた項目だけ
     body = str(app_module.render("settings", "2026", "12", 0)[0])
     assert "変更済み" in body and "2026年12月のデータを消す" in body
     repo.reset_settings()

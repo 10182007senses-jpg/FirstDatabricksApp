@@ -30,9 +30,10 @@ TABLES: dict[str, list[tuple[str, str]]] = {
         ("capacity", "INT"), ("note", "STRING"),
     ],
     "teacher_course": [("teacher_id", "STRING"), ("course_id", "STRING")],
-    # 先生からもらう優先度の表。シートを取り込み直しても消えないように、体験授業一覧とは別のテーブルに置く
-    # rank は 1 がいちばん優先
-    "course_priority": [("course_id", "STRING"), ("rank", "INT")],
+    # 優先度。rank は 1 がいちばん優先
+    # course_priority: 調整共有シート「優先度」の、系統ごとの授業の順位(1つの授業が複数の系統に載ることがある)
+    # teacher_priority: 体験授業一覧の行の順(同じ授業なら上の行の講師ほど優先)
+    "course_priority": [("genre_id", "STRING"), ("course_id", "STRING"), ("rank", "INT")],
     "teacher_priority": [("course_id", "STRING"), ("teacher_id", "STRING"), ("rank", "INT")],
     "software": [("software_id", "STRING"), ("name", "STRING")],
     "course_software": [("course_id", "STRING"), ("software_id", "STRING")],

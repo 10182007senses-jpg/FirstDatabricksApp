@@ -1,14 +1,13 @@
-"""割り当て案の作成(F4)、代わりの案(F9)、組めない理由(F5)。
+"""割り当て案の作成(F4)と組めない理由(F5)。
 
-AI は使わず、プログラムだけで作ります。
-- Must(R1〜R4・R9)を満たす候補だけを並べる
-- Should(R5・R6・R8・R10)は重み付きの点数にして、点数が一番上がる候補から順に入れる
-同じ入力なら毎回同じ案になります。
+AI は使わず、プログラムだけで作ります。広報の先生が手で組むときの順序(優先度の表)をそのまま再現し、
+Must(R1〜R4・R9)を満たす候補だけを入れます。同じ入力なら毎回同じ案になります。
+Should(R5・R6・R8・R10)は案を作ったあとの注意表示だけに使います(rules.py)。
 """
 from __future__ import annotations
 
 import uuid
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 from . import rules
 from .models import BACKUP, MAIN, Assignment, Context
@@ -18,18 +17,6 @@ def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-def should_penalty(assignments: list[Assignment], ctx: Context) -> int:
-    """Should の未充足を重みで合計した点数(小さいほど良い)。"""
-    s = ctx.settings
-    coverage = rules.genre_coverage(assignments, ctx)
-    return (
-        s.w_r5 * len(rules.r5_gaps(coverage, ctx))
-        + s.w_r6 * sum(t - h for _, _, h, t in rules.r6_shortfalls(coverage, ctx))
-        + s.w_r8 * len(rules.unassigned_teachers(assignments, ctx))
-        + s.w_r10 * len(rules.r10_full_slots(assignments, ctx))
-    )
-
-
 class _State:
     def __init__(self, ctx: Context):
         self.ctx = ctx
@@ -37,11 +24,7 @@ class _State:
         self.rooms: dict[str, set[str]] = defaultdict(set)
         self.teachers: dict[str, set[str]] = defaultdict(set)
         self.courses: dict[str, list[str]] = defaultdict(list)
-        self.teacher_count: Counter = Counter()  # 講師が入った日数
         self.teacher_days: dict[str, set] = defaultdict(set)
-        self.coverage: Counter = Counter()
-        for p in ctx.previous:
-            self.coverage[(p.week_key, p.genre_id)] += 1
         # 教室の「つぶしの利きやすさ」: 使える授業が少ない教室から先に使う
         days = sorted({s.day for s in ctx.slots.values()})
         ref = days[0] if days else None
@@ -71,9 +54,6 @@ class _State:
         self.teachers[slot_id].add(teacher_id)
         self.courses[slot_id].append(course_id)
         self.teacher_days[teacher_id].add(self.ctx.slots[slot_id].day)
-        self.teacher_count[teacher_id] = len(self.teacher_days[teacher_id])
-        genre = self.ctx.genre_of(course_id)
-        self.coverage[(self.ctx.slots[slot_id].week_key, genre)] += 1
 
 
 # 「Myスクール授業」は、早見表で通常の体験授業(1日最大2つ選べる枠)とは別の列に載る別枠の授業。
@@ -83,74 +63,6 @@ SEPARATE_PREFIXES = ("Myスクール",)
 
 def is_regular_course(name: str) -> bool:
     return not "".join(name.split()).startswith(SEPARATE_PREFIXES)
-
-
-def _candidates(ctx: Context) -> list[tuple[str, str, str]]:
-    """R1 と「担当できる授業」を満たす (枠, 講師, 授業) の一覧。"""
-    out = []
-    for slot in ctx.sorted_slots():
-        for teacher_id in sorted(ctx.teachers, key=lambda t: ctx.teacher_name(t)):
-            if not ctx.teachers[teacher_id].active or (teacher_id, slot.slot_id) not in ctx.availability:
-                continue
-            for course_id in sorted(ctx.teacher_courses.get(teacher_id, ()), key=lambda c: ctx.course_name(c)):
-                if course_id in ctx.courses and is_regular_course(ctx.course_name(course_id)):
-                    out.append((slot.slot_id, teacher_id, course_id))
-    return out
-
-
-def _gain(st: _State, slot_id: str, teacher_id: str, course_id: str, room_id: str,
-          gaps_now: int, gap_cache: dict) -> float:
-    ctx, s = st.ctx, st.ctx.settings
-    week = ctx.slots[slot_id].week_key
-    genre = ctx.genre_of(course_id)
-    n_slot = len(st.rooms[slot_id])
-    gain = 0.0
-
-    # R8: どの講師も月に1回
-    if st.teacher_count[teacher_id] == 0:
-        gain += s.w_r8
-    gain -= s.w_balance * st.teacher_count[teacher_id]
-
-    # R5 / F9: 2週続けて空く系統を減らす(代わりにできる系統でも減る)
-    key = (week, genre)
-    if key not in gap_cache:
-        st.coverage[key] += 1
-        gap_cache[key] = len(rules.r5_gaps(st.coverage, ctx))
-        st.coverage[key] -= 1
-    gain += s.w_r5 * (gaps_now - gap_cache[key])
-    if genre in ctx.genres and ctx.genres[genre].r5_target and st.coverage[key] == 0:
-        gain += s.w_r5 * 0.2  # 代わりの系統より、本来の系統が入るほうを少し優先
-
-    # R6: 週ごとの目安
-    target = ctx.week_targets.get(key)
-    if target is not None and st.coverage[key] < target:
-        gain += s.w_r6
-    elif any(w == week for (w, _) in ctx.week_targets):
-        gain -= s.w_r6 * 0.5
-
-    # 枠を目安の数まで埋める。目安を超える分は R5・R6・R8 の得がある場合だけ
-    gain += s.w_fill if n_slot < s.per_slot_target else -s.w_fill * 0.5
-    # 過去の早見表でよくある組み合わせを優先する(目安を超えて詰め込む理由にはしない)
-    if n_slot < s.per_slot_target:
-        gain += s.w_history * ctx.history_score(teacher_id, course_id)
-    if course_id in st.courses[slot_id]:
-        gain -= s.w_fill * 2  # 同じ枠に同じ授業は並べない
-    elif any(ctx.genre_of(c) == genre for c in st.courses[slot_id]):
-        gain -= 1
-
-    # R10: 3月は空き教室を残す
-    if ctx.slots[slot_id].day.month in s.reserve_months:
-        left = len(rules.free_rooms(ctx, slot_id, st.rooms[slot_id] | {room_id}))
-        if left < s.reserve_rooms:
-            gain -= s.w_r10
-    return gain
-
-
-def generate(ctx: Context) -> list[Assignment]:
-    """1か月分の割り当て案を作る。Must を満たす候補しか入れない。"""
-    if ctx.settings.use_priority_order:
-        return generate_by_priority(ctx)
-    return generate_by_score(ctx)
 
 
 # ---------------------------------------------------------------- 先生の手順で組む
@@ -164,7 +76,7 @@ def monthly_only_teachers(ctx: Context) -> set[str]:
     return {t for t, d in days.items() if len(d) == 1}
 
 
-def generate_by_priority(ctx: Context) -> list[Assignment]:
+def generate(ctx: Context) -> list[Assignment]:
     """広報の先生が手で組むときの順序をそのまま再現する。
 
     開催日ごとに(日付順):
@@ -219,8 +131,10 @@ def generate_by_priority(ctx: Context) -> list[Assignment]:
             return True
 
         def course_key(c: str) -> tuple:
-            in_focus = 0 if focus and ctx.genre_of(c) == focus else 1
-            return (in_focus,) + ctx.course_order(c)
+            # その日に優先する系統の授業を先に(その系統での順位で)。ほかは全系統を通した順位で
+            if focus and focus in ctx.course_genres(c):
+                return (0,) + ctx.course_order(c, focus)
+            return (1,) + ctx.course_order(c)
 
         def place_course(c: str) -> bool:
             if all(len(st.rooms[s]) >= limit for s in day_slots):
@@ -236,15 +150,17 @@ def generate_by_priority(ctx: Context) -> list[Assignment]:
                     break
 
         # 繰り越し: 前の開催日に入れられなかった授業から、系統ごとに1つずつ
-        carried = sorted((c for c in regular if missed[c] > 0), key=lambda c: (-missed[c],) + course_key(c))
+        carried = [c for c in regular if missed[c] > 0]
         genres: list = []
-        for c in sorted(carried, key=course_key):  # 系統の順: 優先する系統 → 優先度の高い授業がある系統
-            if ctx.genre_of(c) not in genres:
-                genres.append(ctx.genre_of(c))
+        for c in sorted(carried, key=course_key):  # 系統の順: 優先する系統 → 順位の高い授業がある系統
+            for g in sorted(ctx.course_genres(c), key=lambda g: (g != focus, ctx.rank_in(c, g))):
+                if g not in genres:
+                    genres.append(g)
         for g in genres:
-            if any(ctx.genre_of(c) == g for c in placed_today):
+            if any(g in ctx.course_genres(c) for c in placed_today):
                 continue
-            for c in (c for c in carried if ctx.genre_of(c) == g):
+            for c in sorted((c for c in carried if g in ctx.course_genres(c)),
+                            key=lambda c: (-missed[c],) + ctx.course_order(c, g)):
                 if place_course(c):
                     break
 
@@ -274,18 +190,6 @@ def _common_room(st: "_State", slots: list[str], course_id: str) -> str | None:
         ctx.course_room_order.get((course_id, r), 99), st.versatility[r], ctx.room_name(r)))
 
 
-def other_candidates(a: Assignment, assignments: list[Assignment], ctx: Context) -> list[str]:
-    """その枠でこの授業を代わりに担当できる講師(優先順位順)。先生が手で差し替えるときの候補。
-
-    担当できる授業に入っていて、その枠に対応可能で、その枠にまだ入っていない講師。
-    """
-    busy = {x.teacher_id for x in assignments if x.slot_id == a.slot_id}
-    out = [t for t, cs in ctx.teacher_courses.items()
-           if a.course_id in cs and t in ctx.teachers and ctx.teachers[t].active
-           and (t, a.slot_id) in ctx.availability and t not in busy and t != a.teacher_id]
-    return sorted(out, key=lambda t: ctx.teacher_order(a.course_id, t))
-
-
 def free_teachers(day, assignments: list[Assignment], ctx: Context) -> list[str]:
     """その日に対応可能なのに、まだどの授業にも入っていない講師(名前順)。
     午前だけ・午後だけ空いている講師には「(午前)」「(午後)」を付ける。表の右に書いて、先生が差し替えに使う。"""
@@ -303,34 +207,6 @@ def free_teachers(day, assignments: list[Assignment], ctx: Context) -> list[str]
             f"({PERIOD_LABEL[next(iter(periods[t]))]})"
         out.append(ctx.teacher_name(t) + mark)
     return out
-
-
-def generate_by_score(ctx: Context) -> list[Assignment]:
-    """Should の点数が一番上がる候補から順に入れる(以前の方法)。"""
-    st = _State(ctx)
-    cands = _candidates(ctx)
-
-    while True:
-        gaps_now = len(rules.r5_gaps(st.coverage, ctx))
-        gap_cache: dict = {}
-        best, best_gain = None, 0.0
-        for slot_id, teacher_id, course_id in cands:
-            if teacher_id in st.teachers[slot_id] or len(st.rooms[slot_id]) >= ctx.settings.per_slot_max:
-                continue
-            room_id = st.pick_room(slot_id, course_id, teacher_id)
-            if room_id is None:
-                continue
-            g = _gain(st, slot_id, teacher_id, course_id, room_id, gaps_now, gap_cache)
-            if g > best_gain:
-                best, best_gain = (slot_id, teacher_id, course_id, room_id), g
-        if best is None:
-            break
-        st.add(*best)
-        _add_other_period(st, *best)
-
-    result = _swap_in_unassigned(st.assignments, ctx, cands)
-    result = _improve_rooms(result, ctx)
-    return sorted(result, key=lambda a: (ctx.slots[a.slot_id].day, a.slot_id, ctx.room_name(a.room_id)))
 
 
 def _improve_rooms(assignments: list[Assignment], ctx: Context) -> list[Assignment]:
@@ -398,47 +274,6 @@ def _improve_rooms(assignments: list[Assignment], ctx: Context) -> list[Assignme
     return assignments
 
 
-def _add_other_period(st: _State, slot_id: str, teacher_id: str, course_id: str, room_id: str) -> None:
-    """講師は1日の午前と午後で、同じ授業を同じ教室で続けて受け持つのがふつう(実際の早見表の形)。
-    同じ日のもう片方の枠にも対応できるなら、同じ授業・同じ教室で入れる。"""
-    ctx = st.ctx
-    slot = ctx.slots[slot_id]
-    other = next((s.slot_id for s in ctx.slots.values() if s.day == slot.day and s.slot_id != slot_id), None)
-    if other is None or (teacher_id, other) not in ctx.availability or teacher_id in st.teachers[other]:
-        return
-    if len(st.rooms[other]) >= ctx.settings.per_slot_max:
-        return
-    if room_id in st.rooms[other] or (room_id, other) in ctx.room_blocks:
-        return
-    st.add(other, teacher_id, course_id, room_id)
-
-
-def _swap_in_unassigned(assignments: list[Assignment], ctx: Context, cands) -> list[Assignment]:
-    """まだ入っていない講師を、2回以上入っている講師の枠と入れ替えられないか試す(R8)。"""
-    current = list(assignments)
-    for teacher_id in rules.unassigned_teachers(current, ctx):
-        base = should_penalty(current, ctx)
-        best, best_pen = None, base
-        counts = Counter(a.teacher_id for a in current)
-        for slot_id, t, course_id in cands:
-            if t != teacher_id:
-                continue
-            slot = ctx.slots[slot_id]
-            for i, a in enumerate(current):
-                if a.slot_id != slot_id or counts[a.teacher_id] < 2:
-                    continue
-                if rules.missing_software(ctx, a.room_id, course_id, slot.day):
-                    continue
-                trial = current[:i] + current[i + 1:] + [
-                    Assignment(new_id(), slot_id, course_id, teacher_id, a.room_id)]
-                pen = should_penalty(trial, ctx)
-                if pen < best_pen:
-                    best, best_pen = trial, pen
-        if best is not None:
-            current = best
-    return current
-
-
 # ---------------------------------------------------------------- F5: 組めない理由
 
 def explain_unplaced(assignments: list[Assignment], ctx: Context) -> list[str]:
@@ -467,8 +302,8 @@ def explain_unplaced(assignments: list[Assignment], ctx: Context) -> list[str]:
                 continue
             if all(r in used_rooms[slot_id] for r in ok_block):
                 found.add("使える教室が他の授業で埋まっている(R3)")
-            elif len(used_rooms[slot_id]) >= ctx.settings.per_slot_max:
-                found.add(f"1枠あたりの授業数の上限({ctx.settings.per_slot_max})に達している")
+            elif len(used_rooms[slot_id]) >= ctx.settings.per_slot_target:
+                found.add(f"1枠あたりの授業数の目安({ctx.settings.per_slot_target})に達している")
             else:
                 found.add("他の講師・系統とのバランスを優先した")
         return found

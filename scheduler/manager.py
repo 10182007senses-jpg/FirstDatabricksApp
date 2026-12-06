@@ -343,12 +343,26 @@ def apply_genre_guesses(repo: Repo) -> tuple[int, list[str]]:
     return changed, unknown
 
 
-def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list]) -> tuple[dict[str, int], list[str]]:
-    existing = {t: repo.read(t) for t in ("course", "teacher")}
+def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list],
+                   priority_rows: list[list] | None = None) -> tuple[dict[str, int], list[str]]:
+    existing = {t: repo.read(t) for t in ("course", "teacher", "genre")}
     result = sheet_import.parse_shared_sheet(course_rows, room_rows, existing)
     for table, rows in result.tables.items():
         repo.replace(table, rows)
-    return {t: len(r) for t, r in result.tables.items()}, result.notes
+    counts, notes = {t: len(r) for t, r in result.tables.items()}, result.notes
+    if priority_rows is not None:
+        courses = {r["course_id"]: r["name"] for r in result.tables["course"]
+                   if solver.is_regular_course(r["name"])}
+        genres = {r["genre_id"]: r["name"] for r in repo.read("genre")}
+        rows, more = sheet_import.parse_priority_sheet(priority_rows, courses, genres)
+        repo.replace("course_priority", rows)
+        counts["course_priority"] = len(rows)
+        notes = notes + more
+        listed = {r["course_id"] for r in rows}
+        missing = sorted(n for c, n in courses.items() if c not in listed)
+        if missing:
+            notes.append("優先度の表に載っていない授業(各系統の最下位として扱います【仮】):" + "、".join(missing))
+    return counts, notes
 
 
 def import_masters_from_book(repo: Repo, book: dict[str, list[list]]) -> tuple[dict[str, int], list[str]]:
@@ -356,7 +370,7 @@ def import_masters_from_book(repo: Repo, book: dict[str, list[list]]) -> tuple[d
     room_rows = sheet_import.pick_sheet(book, sheet_import.ROOM_SHEET)
     if course_rows is None or room_rows is None:
         raise ValueError("「体験授業一覧」と「教室」のシートが見つかりません。調整共有シートを選んでください")
-    return import_masters(repo, course_rows, room_rows)
+    return import_masters(repo, course_rows, room_rows, sheet_import.pick_sheet(book, sheet_import.PRIORITY_SHEET))
 
 
 def import_masters_from_sheet_raw(repo: Repo) -> tuple[dict[str, int], list[str]]:
@@ -367,40 +381,6 @@ def import_masters_from_sheet_raw(repo: Repo) -> tuple[dict[str, int], list[str]
     if not book:
         raise ValueError("調整共有シートの内容がまだ届いていません(Apps Script の設定を確認してください)")
     return import_masters_from_book(repo, book)
-
-
-def import_priorities(repo: Repo, rows: list[list]) -> tuple[dict[str, int], list[str]]:
-    """先生からもらう優先度の表(授業の優先度・授業ごとの講師の優先順位)を取り込む。"""
-    courses = {r["course_id"]: r["name"] for r in repo.read("course")}
-    teachers = {r["teacher_id"]: r["name"] for r in repo.read("teacher")}
-    if not courses:
-        raise ValueError("先に調整共有シート(体験授業一覧)を取り込んでください")
-    course_rows, teacher_rows, notes = sheet_import.parse_priority_rows(rows, courses, teachers)
-    repo.replace("course_priority", course_rows)
-    repo.replace("teacher_priority", teacher_rows)
-    known = {(r["teacher_id"], r["course_id"]) for r in repo.read("teacher_course")}
-    for r in teacher_rows:
-        if (r["teacher_id"], r["course_id"]) not in known:
-            notes.append(f"{teachers[r['teacher_id']]}は体験授業一覧で「{courses[r['course_id']]}」の"
-                         "担当になっていないため、案には入りません")
-    return {"course_priority": len(course_rows), "teacher_priority": len(teacher_rows)}, notes
-
-
-def import_priorities_from_upload(repo: Repo, filename: str, content: bytes) -> tuple[dict[str, int], list[str]]:
-    if filename.lower().endswith(".xlsx"):
-        book = sheet_import.read_workbook(content)
-        rows = sheet_import.pick_sheet(book, sheet_import.PRIORITY_SHEET) or next(iter(book.values()), [])
-    else:
-        for enc in ("utf-8-sig", "cp932"):
-            try:
-                text = content.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        else:
-            raise ValueError("CSV の文字コードを読み取れません(UTF-8 か Shift_JIS で保存してください)")
-        rows = list(csv.reader(io.StringIO(text)))
-    return import_priorities(repo, rows)
 
 
 def parse_availability_csv(text: str) -> list[dict]:

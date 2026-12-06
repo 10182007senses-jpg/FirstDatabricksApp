@@ -979,11 +979,12 @@ MASTERS = [
       ("valid_until", "期限", "date", True), ("note", "メモ", "text", True)]),
     ("teacher", "講師", "体験授業一覧の講師名から取り込みます。メールアドレスはフォーム回答の照合で覚えます。",
      [("name", "名前", "text", False), ("active", "在籍中", "bool", False), ("email", "メールアドレス", "text", False)]),
-    ("course_priority", "授業の優先度", "先生からもらう優先度の表。1 がいちばん優先。案はこの順に入れます。"
-     "表にない授業は後回しになります。",
-     [("course_id", "体験授業", "ref:course", True), ("rank", "優先度", "int", True)]),
-    ("teacher_priority", "講師の優先順位", "授業ごとに、どの講師から先に入れるか(1 がいちばん優先)。"
-     "",
+    ("course_priority", "授業の優先度", "調整共有シート「優先度」から取り込みます。系統ごとの順位で、1 がいちばん優先。"
+     "1つの授業が複数の系統に載ることがあります。表にない授業は各系統の最下位になります。",
+     [("genre_id", "系統", "ref:genre", True), ("course_id", "体験授業", "ref:course", True),
+      ("rank", "順位", "int", True)]),
+    ("teacher_priority", "講師の優先順位", "体験授業一覧の行の順から取り込みます(同じ授業なら上の行の講師ほど優先。1 がいちばん)。"
+     "表の右の「その日に空いている講師」は名前順です。",
      [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
       ("rank", "優先順位", "int", True)]),
     ("teacher_course", "講師×授業", "どの講師がどの体験授業を担当できるか(1つの授業を複数の講師が担当します)。",
@@ -1061,15 +1062,14 @@ def master_tab(bundle):
                 button("シートの内容を取り込む", "master-sheet", primary=True),
                 upload_button("master-upload", "調整共有シートの Excel を選ぶ", accept=".xlsx"),
                 upload_button("history-upload", "過去の早見表の Excel を選ぶ", accept=".xlsx"),
-                upload_button("priority-upload", "優先度の表(Excel / CSV)を選ぶ", accept=".xlsx,.csv"),
                 demo,
             ], gap="xs"),
             hint="「体験授業一覧」(授業・講師・必要なソフト・優先教室・予備教室・定員)と「教室」(教室ごとのソフト)を読み込みます。"
                  "講師・授業・教室を直すときは、スプレッドシートを直してから取り込み直してください。系統の設定は残ります。"
                  "過去の早見表を取り込むと、案を作るとき「その講師がいつも受け持つ授業」「よく開く授業」を優先します"
                  "(調整共有シートを取り込んでから選んでください)。"
-                 "優先度の表は「体験授業|授業の優先度|講師1|講師2|…」の形(講師は優先順位の高い順に左から)。"
-                 "案はこの表の順に組みます。",
+                 "「優先度」シート(系統ごとの授業の順位)と、体験授業一覧の講師の行の順(優先する講師が上)も一緒に読み、"
+                 "案はこの順に組みます。",
         ),
         # 保存して画面を読み直しても、開いていたタブに戻る
         dmc.Tabs([dmc.TabsList(tabs)] + panels, id="master-tabs", value="course", persistence=True,
@@ -1148,7 +1148,8 @@ def save_master(_, all_data, ids):
 def imported(counts, notes):
     text = "取り込みました:" + "、".join(
         f"{lbl}{counts[t]}件" for t, lbl in (("course", "体験授業"), ("teacher", "講師"), ("room", "教室"),
-                                            ("course_room", "授業×教室")) if t in counts)
+                                            ("course_room", "授業×教室"), ("course_priority", "授業の優先度"))
+        if t in counts)
     return done(text, "warning" if notes else "success", notes)
 
 
@@ -1172,17 +1173,6 @@ def import_history_upload(contents):
     return done(f"過去の割り当てを{n}件取り込みました。次に案を作るときから使います。", "success" if n else "warning", notes)
 
 
-@app.callback(*NOTICE, Input("priority-upload", "contents"), State("priority-upload", "filename"),
-              prevent_initial_call=True)
-@action
-def import_priority_upload(contents, filename):
-    """先生からもらう優先度の表(授業の優先度・授業ごとの講師の優先順位)を取り込む。"""
-    counts, notes = manager.import_priorities_from_upload(repo, filename or "", upload_bytes(contents))
-    return done(f"優先度の表を取り込みました:授業{counts['course_priority']}件、"
-                f"講師の優先順位{counts['teacher_priority']}件。次に案を作るときから使います。",
-                "warning" if notes else "success", notes)
-
-
 @app.callback(*NOTICE, Input("demo-seed", "submit_n_clicks"), *MONTH_STATE, prevent_initial_call=True)
 @action
 def seed_demo(_, year, month):
@@ -1198,17 +1188,7 @@ def seed_demo(_, year, month):
 # ================================================================ 設定
 
 SETTING_LABELS = [
-    ("use_priority_order", "案の作り方(1:先生の手順 / 0:点数)",
-     "1 は優先度の表の順(月1日だけの講師 → その日の系統 → 授業の優先度 → 講師の優先順位)。重みは 0 のときだけ使います"),
-    ("per_slot_target", "1枠あたりの授業数の目安", "この数までは積極的に埋めます"),
-    ("per_slot_max", "1枠あたりの授業数の上限", "これを超えては入れません"),
-    ("w_r5", "重み:同じ系統が2週続けて空かない(R5)", ""),
-    ("w_r8", "重み:どの講師も月に1回(R8)", ""),
-    ("w_r6", "重み:週ごとの目安に近づける(R6)", ""),
-    ("w_r10", "重み:3月は空き教室を残す(R10)", ""),
-    ("w_fill", "重み:枠を目安の数まで埋める", ""),
-    ("w_balance", "重み:特定の講師に偏らせない", ""),
-    ("w_history", "重み:過去の早見表でよくある組み合わせを優先", "0 にすると実績を使わない"),
+    ("per_slot_target", "1枠あたりの授業数の目安", "案はこの数まで埋めます"),
     ("reserve_rooms", "3月に各枠で残す空き教室の数", ""),
     ("stale_days", "ソフト情報の確認日が古いとみなす日数", "これより古い情報を使うと警告を出します"),
 ]
