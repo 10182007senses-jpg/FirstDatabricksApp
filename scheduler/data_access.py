@@ -322,8 +322,6 @@ class Repo:
             for r in self.read("availability", "adjustment_id = ?", aid):
                 if r["slot_id"] in ctx.slots:
                     ctx.availability.add((r["teacher_id"], r["slot_id"]))
-            for r in self.read("week_target", "adjustment_id = ?", aid):
-                ctx.week_targets[(r["week_key"], r["genre_id"])] = int(r["target_count"] or 0)
             bundle.assignments = [
                 Assignment(r["assignment_id"], r["slot_id"], r["course_id"], r["teacher_id"], r["room_id"],
                            r["status"] or "draft", r["reason"] or "", bool(r["manual"]))

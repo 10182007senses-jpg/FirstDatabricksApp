@@ -24,7 +24,6 @@ from dash.exceptions import PreventUpdate
 from scheduler import llm, manager, messages, quickref, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
-from scheduler.rules import week_label
 from scheduler.solver import new_id
 from theme import ACCENT, BORDER, MUTED, TABLE_STYLE, THEME
 
@@ -337,7 +336,7 @@ for _input in [
     Input({"type": "focus", "day": ALL}, "value"),
     Input({"type": "av", "t": ALL, "s": ALL}, "checked"),
     # 表は、先生が編集・行の削除をしたときだけ変わる data_timestamp を見る
-    Input("blocks-table", "data_timestamp"), Input("targets-table", "data_timestamp"),
+    Input("blocks-table", "data_timestamp"),
     Input("plan-table", "data_timestamp"), Input({"type": "master", "name": ALL}, "data_timestamp"),
     Input({"type": "setting", "key": ALL}, "value"),
     # マスターの「行を追加」(使えない教室・割り当て表の行の追加は、それぞれのコールバックで変更ありにしている)
@@ -400,7 +399,7 @@ def prep_tab(bundle):
     if not c.teachers or not c.rooms or not c.courses:
         return alert("先に「マスター」で調整共有シート(体験授業一覧・教室)を取り込んでください。"
                      "動きを試すだけなら、マスターの「デモデータを入れる」が使えます。", "info")
-    return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle), target_card(bundle)])
+    return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle)])
 
 
 def slot_card(bundle):
@@ -619,44 +618,6 @@ def save_blocks(_, data, year, month):
     repo.save_room_blocks(mk, blocks)
     notes = [f"日付か教室が空の行を{skipped}件読み飛ばしました"] if skipped else None
     return done(f"使えない教室を{len(blocks)}枠分保存しました。", notes=notes)
-
-
-def target_card(bundle):
-    c = bundle.ctx
-    weeks = sorted({s.week_key for s in c.slots.values()})
-    genres = sorted(c.genres.values(), key=lambda g: g.name)
-    data = []
-    for w in weeks:
-        names = sorted({c.event_name(s.day) for s in c.slots.values() if s.week_key == w} - {""})
-        data.append({"week_key": w, "week": week_label(c, w), "event": "・".join(names),
-                     **{g.genre_id: c.week_targets.get((w, g.genre_id)) for g in genres}})
-    table = dash_table.DataTable(
-        id="targets-table", data=data, editable=True,
-        columns=[{"name": "週", "id": "week", "editable": False}, {"name": "イベント", "id": "event", "editable": False}]
-        + [{"name": f"{g.name}系", "id": g.genre_id, "type": "numeric"} for g in genres],
-        **TABLE_STYLE,
-    )
-    return section(
-        "週ごとの打ち出し方の目安(任意)",
-        table,
-        button("目安を保存", "targets-save", primary=True, mt="sm"),
-        step="4",
-        hint="イベント名を手がかりに、「この週はIT系を多めに」のような方針を系統ごとのコマ数で入れます(R6)。空欄なら考慮しません。",
-    )
-
-
-@app.callback(*NOTICE, Input("targets-save", "n_clicks"), State("targets-table", "data"), *MONTH_STATE,
-              prevent_initial_call=True)
-@action
-def save_targets(_, data, year, month):
-    targets = {}
-    for row in data or []:
-        for key, value in row.items():
-            if key in ("week", "week_key", "event") or value in (None, ""):
-                continue
-            targets[(row["week_key"], key)] = int(value)
-    repo.save_week_targets(month_key(year, month), targets)
-    return done("週ごとの目安を保存しました。")
 
 
 # ================================================================ ② 割り当て案
