@@ -35,7 +35,7 @@ def main() -> None:
     ap.add_argument("--guess-genres", action="store_true", help="系統の決まっていない授業に、授業名から推定した系統を入れる")
     ap.add_argument("--focus-from-truth", action="store_true",
                     help="日ごとの「優先する系統」を、実際の早見表でその日いちばん多かった系統にする")
-    ap.add_argument("--per-slot", type=int, help="1枠あたりの授業数の目安(省略時は実際の平均に近い値)")
+    ap.add_argument("--per-slot", type=int, help="1枠あたりの授業数の上限(省略時は教室が埋まるまで)")
     ap.add_argument("--show", action="store_true", help="日ごとに実際と案の授業名を並べて出す(講師名は出さない)")
     args = ap.parse_args()
 
@@ -82,8 +82,8 @@ def main() -> None:
                 focus[d] = genres.most_common(1)[0][0]
         repo.save_day_focus(month, focus)
         ctx = repo.load(month).ctx
-    per_slot = Counter((t["day"], t["period"]) for t in truth)
-    ctx.settings.per_slot_target = args.per_slot or round(sum(per_slot.values()) / max(len(per_slot), 1))
+    # アプリと同じく、1枠は教室が埋まるまで入れる(--per-slot を付けたときだけ上限を付ける)
+    ctx.settings.per_slot_target = args.per_slot or 0
     plan = solver.generate(ctx)
 
     by_name = {manager._norm_name(t.name): tid for tid, t in ctx.teachers.items()}
@@ -115,7 +115,7 @@ def main() -> None:
     print("日×時間帯×授業(講師は問わない)", end=" ")
     a2, p2 = {(x[0], x[1], x[3]) for x in actual}, {(x[0], x[1], x[3]) for x in pred}
     print(f"{len(a2 & p2):3d}/{len(a2):3d}  再現 {len(a2 & p2) / max(len(a2), 1):4.0%}")
-    print(f"1枠あたりの授業数の目安 {ctx.settings.per_slot_target}")
+    print(f"1枠あたりの授業数の上限 {ctx.settings.per_slot_target or 'なし(教室が埋まるまで)'}")
     if args.show:
         for d in days:
             act = sorted({ctx.course_name(x[3]) for x in actual if x[0] == d and x[3]})

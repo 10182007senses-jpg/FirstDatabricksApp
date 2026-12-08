@@ -109,21 +109,26 @@ class PrevAssignment:
     day: date
     week_key: str
     genre_id: str
+    course_id: str = ""
 
 
 @dataclass
 class Settings:
     """運用パラメータ。値はすべて【要確認】の初期値。"""
 
-    per_slot_target: int = 8  # 1枠あたりの授業数の目安(2026年11月の早見表は1枠5〜9件)
-    per_slot_max: int = 8  # 1枠あたりの授業数の上限
+    # 1枠に入れる授業の数は決めない。第一校舎の使える教室が埋まるまで入れる(広報の先生の回答)。
+    # 0 = 上限なし。画面には出さず保存もしない(評価ツールやテストで上限を付けるときだけ使う)
+    per_slot_target: int = 0
     stale_days: int = 180  # ソフト情報の確認日がこれより古ければ警告
     reserve_months: tuple[int, ...] = (3,)  # 空き教室を残す月
     reserve_rooms: int = 1  # 残す教室数
 
-    INT_FIELDS = (
-        "per_slot_target", "per_slot_max", "stale_days", "reserve_rooms",
-    )
+    # 依頼メールのひな形(空なら messages.py の標準の文面)。{月} {先生名} {差出人} {日程} を差し込む
+    mail_subject: str = ""
+    mail_body: str = ""
+
+    INT_FIELDS = ("stale_days", "reserve_rooms")
+    STR_FIELDS = ("mail_subject", "mail_body")
 
 
 @dataclass
@@ -148,6 +153,10 @@ class Context:
     # 1つの授業が複数の系統に載ることがある(例: CG制作類はゲームとクリエイターの両方)
     genre_rank: dict[tuple[str, str], int] = field(default_factory=dict)
     teacher_rank: dict[tuple[str, str], int] = field(default_factory=dict)  # (授業, 講師) -> 優先順位
+    # 重点授業(優先度の表の黄色いマス)。2週続けて空けない授業 -> 入れられないときの代わりの授業(なければ None)
+    key_courses: dict[str, str | None] = field(default_factory=dict)
+    # 対象月より前に開いた日(早見表の実績と前月の確定分)。授業 -> 日付
+    course_days: dict[str, set] = field(default_factory=dict)
     room_software: list[RoomSoftware] = field(default_factory=list)
     slots: dict[str, Slot] = field(default_factory=dict)
     availability: set[tuple[str, str]] = field(default_factory=set)  # (teacher_id, slot_id)

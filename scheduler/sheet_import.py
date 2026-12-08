@@ -292,12 +292,33 @@ def read_workbook(content: bytes) -> dict[str, list[list]]:
     """アップロードされた .xlsx を {シート名: 行のリスト} にする。"""
     from openpyxl import load_workbook
 
-    wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+    wb = load_workbook(io.BytesIO(content), data_only=True)
     out = {}
     for ws in wb.worksheets:
-        out[ws.title] = [[(v.date() if isinstance(v, datetime) else v) for v in row]
-                         for row in ws.iter_rows(values_only=True)]
+        rows = []
+        for row in ws.iter_rows():
+            values = []
+            for c in row:
+                v = c.value
+                v = v.date() if isinstance(v, datetime) else v
+                # 優先度シートの黄色いマスは重点授業(2週続けて空けない)。目印を付けて渡す
+                if PRIORITY_SHEET in ws.title and isinstance(v, str) and v.strip() and _is_yellow(c):
+                    v = KEY_MARK + v
+                values.append(v)
+            rows.append(values)
+        out[ws.title] = rows
     return out
+
+
+KEY_MARK = "【重点】"
+
+
+def _is_yellow(c) -> bool:
+    fill = c.fill
+    if fill is None or fill.fill_type != "solid" or fill.fgColor is None or fill.fgColor.type != "rgb":
+        return False
+    rgb = str(fill.fgColor.rgb or "")[-6:].upper()
+    return rgb in ("FFFF00", "FFFF99", "FFF2CC", "FFE699", "FFD966")
 
 
 def pick_sheet(book: dict[str, list[list]], name: str) -> list[list] | None:
@@ -436,6 +457,8 @@ def parse_priority_sheet(rows: list[list], courses: dict[str, str], genres: dict
     - 「CG制作類」のように「類」で終わるマスは、授業のまとまり(_group_members)
     - 同じ授業が同じ系統に2回載っていれば、よいほうの順位を使う
     - 1つの授業が別の系統にも載っていれば、両方の系統で使う
+    - 黄色いマス(read_workbook が「【重点】」の目印を付ける。シートに直接「【重点】」と書いてもよい)は
+      重点授業。2週続けて空けない(ルール一覧 No.5)。parse_key_courses で取り出す
     courses は 授業ID -> 名前、genres は 系統ID -> 名前。(course_priority の行, 注意点) を返す。
     """
     head = None
@@ -456,7 +479,7 @@ def parse_priority_sheet(rows: list[list], courses: dict[str, str], genres: dict
         if rank is None:
             continue
         for j, g in genre_cols.items():
-            for item in re.split(r"[/／]", str(cell(row, j) or "")):
+            for item in re.split(r"[/／]", str(cell(row, j) or "").replace(KEY_MARK, "")):
                 if norm(item):
                     cells.append((g, int(rank), item.strip()))
 
@@ -487,3 +510,29 @@ def parse_priority_sheet(rows: list[list], courses: dict[str, str], genres: dict
             best[(g, cid)] = min(rank, best.get((g, cid), rank))
     rows_out = [{"genre_id": g, "course_id": c, "rank": r} for (g, c), r in sorted(best.items())]
     return rows_out, notes
+
+
+def parse_key_courses(rows: list[list], courses: dict[str, str], priority: list[dict]) -> dict[str, str | None]:
+    """優先度シートの黄色いマス(重点授業)と、入れられないときの代わりの授業。
+
+    代わりの授業は、同じ系統で次の順位の授業【仮。マスター「重点授業」で直せる】。
+    """
+    keys: list[str] = []
+    for row in rows:
+        for v in row:
+            if isinstance(v, str) and v.startswith(KEY_MARK):
+                for item in re.split(r"[/／]", v[len(KEY_MARK):]):
+                    cid = match_course(item, courses) if norm(item) else None
+                    if cid and cid not in keys:
+                        keys.append(cid)
+    out: dict[str, str | None] = {}
+    for k in keys:
+        mine = sorted((r for r in priority if r["course_id"] == k), key=lambda r: r["rank"])
+        sub = None
+        if mine:
+            g, rank = mine[0]["genre_id"], mine[0]["rank"]
+            nxt = sorted((r for r in priority if r["genre_id"] == g and r["rank"] > rank
+                          and r["course_id"] not in keys), key=lambda r: r["rank"])
+            sub = nxt[0]["course_id"] if nxt else None
+        out[k] = sub
+    return out

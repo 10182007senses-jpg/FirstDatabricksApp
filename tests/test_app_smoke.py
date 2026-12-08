@@ -49,15 +49,20 @@ def test_layout_and_tabs_render(app_module):
     assert mod.next_action(mod.repo.load(month))[0] == 4
 
 
-def test_master_course_genre_save_keeps_other_columns(app_module):
+def test_masters_are_editable_in_app(app_module):
+    """マスターは画面の中で直せる(授業名・講師・教室・優先教室も)。"""
     mod = app_module
     from scheduler import sample_data
 
     sample_data.seed_masters(mod.repo)
-    rows = mod.parse_master_rows("course", [{"course_id": "c_vfx", "genre_id": "g_cg"}])
-    vfx = next(r for r in rows if r["course_id"] == "c_vfx")
-    assert vfx["genre_id"] == "g_cg" and vfx["name"] == "VFX体験"
-    assert len(rows) == len(mod.repo.read("course"))
+    rows = mod.parse_master_rows("course", [{"course_id": "c_vfx", "name": "VFX体験2", "genre_id": "g_cg",
+                                             "capacity": "10", "note": ""}])
+    assert rows == [{"course_id": "c_vfx", "name": "VFX体験2", "genre_id": "g_cg", "capacity": 10, "note": None}]
+    rooms = mod.parse_master_rows("course_room", [{"course_id": "c_vfx", "room_id": "r1", "priority": "予備",
+                                                   "sort_order": "2"}])
+    assert rooms == [{"course_id": "c_vfx", "room_id": "r1", "priority": "backup", "sort_order": 2}]
+    keys = mod.parse_master_rows("key_course", [{"course_id": "c_vfx", "substitute_course_id": None}])
+    assert keys == [{"course_id": "c_vfx", "substitute_course_id": None}]
 
 
 def test_quickref_export_matches_sheet_layout(app_module):

@@ -80,7 +80,7 @@ def seed_masters(repo: Repo, confirmed_on: date | None = None) -> None:
         ],
     }
     for table in MASTER_TABLES:
-        repo.replace(table, data[table])
+        repo.replace(table, data.get(table, []))
 
 
 def seed_month(repo: Repo, month: str) -> None:

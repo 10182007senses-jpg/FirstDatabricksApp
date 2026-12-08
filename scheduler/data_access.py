@@ -22,7 +22,7 @@ from .solver import new_id
 MASTER_TABLES = (
     "teacher", "genre", "genre_substitute", "course", "teacher_course",
     "software", "course_software", "room", "room_software", "course_room", "room_alternative",
-    "course_priority", "teacher_priority",
+    "course_priority", "teacher_priority", "key_course",
 )
 STATUS_LABEL = {"preparing": "準備中", "draft": "案", "confirmed": "確定", "contacted": "連絡済"}
 
@@ -210,7 +210,9 @@ class Repo:
     def load_settings(self) -> Settings:
         s = Settings()
         for row in self.read("app_setting"):
-            if row["setting_key"] in Settings.INT_FIELDS:
+            if row["setting_key"] in Settings.STR_FIELDS:
+                setattr(s, row["setting_key"], row["setting_value"] or "")
+            elif row["setting_key"] in Settings.INT_FIELDS:
                 try:
                     setattr(s, row["setting_key"], int(row["setting_value"]))
                 except (TypeError, ValueError):
@@ -221,7 +223,7 @@ class Repo:
         """初期値と違う項目だけ保存する(あとで初期値を見直したとき、変えていない項目には新しい初期値が効くように)。"""
         default = Settings()
         self.replace("app_setting", [
-            {"setting_key": k, "setting_value": str(getattr(s, k))} for k in Settings.INT_FIELDS
+            {"setting_key": k, "setting_value": str(getattr(s, k))} for k in Settings.INT_FIELDS + Settings.STR_FIELDS
             if getattr(s, k) != getattr(default, k)])
 
     def reset_settings(self) -> None:
@@ -276,6 +278,8 @@ class Repo:
         for r in self.read("teacher_priority"):
             if r["rank"] is not None:
                 ctx.teacher_rank[(r["course_id"], r["teacher_id"])] = int(r["rank"])
+        for r in self.read("key_course"):
+            ctx.key_courses[r["course_id"]] = r.get("substitute_course_id") or None
         for r in self.read("software"):
             ctx.software[r["software_id"]] = r["name"]
         for r in self.read("course_software"):
@@ -311,6 +315,7 @@ class Repo:
             ctx.history_pairs[(t, c)] = ctx.history_pairs.get((t, c), 0) + 1
             ctx.history_teachers[t] = ctx.history_teachers.get(t, 0) + 1
             ctx.history_courses[c] = ctx.history_courses.get(c, 0) + 1
+            ctx.course_days.setdefault(c, set()).add(r["day"])
         for r in self.read("room_block", "slot_id LIKE ?", [f"{month}-%"]):
             if r["slot_id"] in ctx.slots:
                 ctx.room_blocks[(r["room_id"], r["slot_id"])] = r["reason"] or ""
@@ -334,6 +339,8 @@ class Repo:
                 for r in self.read("message", "adjustment_id = ?", aid)
             ]
         ctx.previous = self._previous_assignments(month, ctx)
+        for p in ctx.previous:
+            ctx.course_days.setdefault(p.course_id, set()).add(p.day)
         return bundle
 
     def _previous_assignments(self, month: str, ctx: Context) -> list[PrevAssignment]:
@@ -347,7 +354,7 @@ class Repo:
         for r in self.read("assignment", "adjustment_id = ?", [prev["adjustment_id"]]):
             day, genre = days.get(r["slot_id"]), ctx.genre_of(r["course_id"])
             if day and genre:
-                out.append(PrevAssignment(day, week_key_of(day), genre))
+                out.append(PrevAssignment(day, week_key_of(day), genre, r["course_id"]))
         return out
 
     # ------------------------------------------------------------ リセット
