@@ -305,17 +305,6 @@ def import_availability(repo: Repo, month: str, records: list[dict], replace: bo
     return len(pairs) - before, notes
 
 
-def import_availability_from_form(repo: Repo, month: str) -> tuple[int, list[str]]:
-    """Apps Script が書き込んだフォーム回答(availability_raw)から取り込む。"""
-    first, last = month_range(month)
-    raw = repo.read("availability_raw", "day >= ? AND day <= ?", [first, last])
-    if not raw:
-        return 0, ["この月のフォーム回答はまだ届いていません"]
-    return import_availability(
-        repo, month, [{"name": r["teacher_name"], "day": r["day"], "period": r["period"],
-                       "email": r.get("teacher_email")} for r in raw])
-
-
 def import_availability_from_book(repo: Repo, month: str, book: dict[str, list[list]]) -> tuple[int, list[str]]:
     """フォームの回答のスプレッドシート(Excel)から取り込む。"""
     rows = sheet_import.pick_sheet(book, sheet_import.FORM_SHEET) or next(iter(book.values()), [])
@@ -354,12 +343,26 @@ def apply_genre_guesses(repo: Repo) -> tuple[int, list[str]]:
     return changed, unknown
 
 
-def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list]) -> tuple[dict[str, int], list[str]]:
-    existing = {t: repo.read(t) for t in ("course", "teacher")}
+def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list],
+                   priority_rows: list[list] | None = None) -> tuple[dict[str, int], list[str]]:
+    existing = {t: repo.read(t) for t in ("course", "teacher", "genre")}
     result = sheet_import.parse_shared_sheet(course_rows, room_rows, existing)
     for table, rows in result.tables.items():
         repo.replace(table, rows)
-    return {t: len(r) for t, r in result.tables.items()}, result.notes
+    counts, notes = {t: len(r) for t, r in result.tables.items()}, result.notes
+    if priority_rows is not None:
+        courses = {r["course_id"]: r["name"] for r in result.tables["course"]
+                   if solver.is_regular_course(r["name"])}
+        genres = {r["genre_id"]: r["name"] for r in repo.read("genre")}
+        rows, more = sheet_import.parse_priority_sheet(priority_rows, courses, genres)
+        repo.replace("course_priority", rows)
+        counts["course_priority"] = len(rows)
+        notes = notes + more
+        listed = {r["course_id"] for r in rows}
+        missing = sorted(n for c, n in courses.items() if c not in listed)
+        if missing:
+            notes.append("優先度の表に載っていない授業(各系統の最下位として扱います【仮】):" + "、".join(missing))
+    return counts, notes
 
 
 def import_masters_from_book(repo: Repo, book: dict[str, list[list]]) -> tuple[dict[str, int], list[str]]:
@@ -367,7 +370,7 @@ def import_masters_from_book(repo: Repo, book: dict[str, list[list]]) -> tuple[d
     room_rows = sheet_import.pick_sheet(book, sheet_import.ROOM_SHEET)
     if course_rows is None or room_rows is None:
         raise ValueError("「体験授業一覧」と「教室」のシートが見つかりません。調整共有シートを選んでください")
-    return import_masters(repo, course_rows, room_rows)
+    return import_masters(repo, course_rows, room_rows, sheet_import.pick_sheet(book, sheet_import.PRIORITY_SHEET))
 
 
 def import_masters_from_sheet_raw(repo: Repo) -> tuple[dict[str, int], list[str]]:
@@ -473,10 +476,12 @@ def import_assignments_csv(repo: Repo, month: str, text: str) -> tuple[int, list
 def export_csv(assignments: list[Assignment], ctx: Context) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "理由"])
+    # 右端に、その日に空いている講師を並べる。先生は名前を見れば分かるので、差し替えに使う
+    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "その日に空いている講師"])
     for a in assignments:
         slot = ctx.slots.get(a.slot_id)
         if slot:
+            others = "、".join(solver.free_teachers(slot.day, assignments, ctx))
             w.writerow([slot.day.isoformat(), PERIOD_LABEL[slot.period], ctx.course_name(a.course_id),
-                        ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id), a.reason])
+                        ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id), others])
     return "﻿" + buf.getvalue()

@@ -52,6 +52,8 @@ class Course:
     note: str = ""
 
 
+UNLISTED = 99  # 優先度の表に載っていない授業の順位(各系統の最下位)【要確認】
+
 MAIN = "main"  # 体験授業一覧の「優先して入れる教室」
 BACKUP = "backup"  # 体験授業一覧の「予備教室」
 PRIORITY_LABEL = {MAIN: "優先", BACKUP: "予備"}
@@ -111,24 +113,16 @@ class PrevAssignment:
 
 @dataclass
 class Settings:
-    """Should ルールの重みと運用パラメータ。値はすべて【要確認】の初期値。"""
+    """運用パラメータ。値はすべて【要確認】の初期値。"""
 
-    per_slot_target: int = 6  # 1枠あたりの授業数の目安(2026年11月の早見表は1枠5〜8件)
+    per_slot_target: int = 8  # 1枠あたりの授業数の目安(2026年11月の早見表は1枠5〜9件)
     per_slot_max: int = 8  # 1枠あたりの授業数の上限
-    w_r5: int = 50  # 同じ系統が2週続けて空かない
-    w_r6: int = 20  # 週ごとの打ち出し方の目安
-    w_r8: int = 40  # どの講師も月に1回
-    w_r10: int = 15  # 3月は空き教室を残す
-    w_fill: int = 10  # 枠を目安まで埋める
-    w_balance: int = 3  # 特定の講師に偏らせない
-    w_history: int = 40  # 過去の早見表でよくある「講師と授業」の組・よく開く授業を優先する
     stale_days: int = 180  # ソフト情報の確認日がこれより古ければ警告
     reserve_months: tuple[int, ...] = (3,)  # 空き教室を残す月
     reserve_rooms: int = 1  # 残す教室数
 
     INT_FIELDS = (
-        "per_slot_target", "per_slot_max", "w_r5", "w_r6", "w_r8",
-        "w_r10", "w_fill", "w_balance", "w_history", "stale_days", "reserve_rooms",
+        "per_slot_target", "per_slot_max", "stale_days", "reserve_rooms",
     )
 
 
@@ -149,6 +143,11 @@ class Context:
     course_room_order: dict[tuple[str, str], int] = field(default_factory=dict)  # (授業, 教室) -> 書かれた順
     room_alternatives: list[RoomAlternative] = field(default_factory=list)
     events: dict[date, str] = field(default_factory=dict)  # 開催日 -> イベント名
+    day_focus: dict[date, str] = field(default_factory=dict)  # 開催日 -> 優先して入れたい系統
+    # 優先度の表(調整共有シート「優先度」)。(系統, 授業) -> その系統での順位(1 が最優先)。
+    # 1つの授業が複数の系統に載ることがある(例: CG制作類はゲームとクリエイターの両方)
+    genre_rank: dict[tuple[str, str], int] = field(default_factory=dict)
+    teacher_rank: dict[tuple[str, str], int] = field(default_factory=dict)  # (授業, 講師) -> 優先順位
     room_software: list[RoomSoftware] = field(default_factory=list)
     slots: dict[str, Slot] = field(default_factory=dict)
     availability: set[tuple[str, str]] = field(default_factory=set)  # (teacher_id, slot_id)
@@ -203,6 +202,31 @@ class Context:
                     return MAIN
                 found = BACKUP
         return found
+
+    def course_genres(self, course_id: str) -> set[str]:
+        """授業が属する系統。体験授業一覧の「分野」と、優先度の表で載っている系統。"""
+        out = {g for (g, c) in self.genre_rank if c == course_id}
+        own = self.genre_of(course_id)
+        if own:
+            out.add(own)
+        return out
+
+    def rank_in(self, course_id: str, genre_id: str) -> int:
+        """その系統での授業の順位。表に載っていなければ最下位(UNLISTED)。"""
+        return self.genre_rank.get((genre_id, course_id), UNLISTED)
+
+    def course_order(self, course_id: str, genre_id: str | None = None) -> tuple:
+        """授業の並べ替え用。genre_id を渡せばその系統での順位、なければ載っている系統のうち一番よい順位。
+        同じ順位なら、過去によく開いた授業を先に。"""
+        genres = [genre_id] if genre_id is not None else list(self.course_genres(course_id))
+        rank = min((self.rank_in(course_id, g) for g in genres), default=UNLISTED)
+        return (rank, -self.history_courses.get(course_id, 0), self.course_name(course_id))
+
+    def teacher_order(self, course_id: str, teacher_id: str) -> tuple:
+        """その授業での講師の優先順位の並べ替え用。体験授業一覧で上の行の講師ほど優先。
+        順位のない講師は後ろ(過去によく受け持った講師を先に)。"""
+        return (self.teacher_rank.get((course_id, teacher_id), 10_000),
+                -self.history_pairs.get((teacher_id, course_id), 0), self.teacher_name(teacher_id))
 
     def event_name(self, day: date) -> str:
         return self.events.get(day, "")

@@ -67,6 +67,17 @@ def seed_masters(repo: Repo, confirmed_on: date | None = None) -> None:
         "course_software": [{"course_id": c, "software_id": s} for c, _, _, softs in COURSES for s in softs],
         "teacher": [{"teacher_id": t, "name": n, "active": True, "email": None} for t, n, _ in TEACHERS],
         "teacher_course": [{"teacher_id": t, "course_id": c} for t, _, cs in TEACHERS for c in cs],
+        # 優先度(デモでは、系統ごとに一覧の順。講師は一覧に先に出てくる人ほど優先)
+        "course_priority": [
+            {"genre_id": g, "course_id": c, "rank": i}
+            for g, _ in GENRES
+            for i, c in enumerate([c for c, _, cg, _ in COURSES if cg == g], start=1)
+        ],
+        "teacher_priority": [
+            {"course_id": c, "teacher_id": t, "rank": i}
+            for c, *_ in COURSES
+            for i, t in enumerate([t for t, _, cs in TEACHERS if c in cs], start=1)
+        ],
     }
     for table in MASTER_TABLES:
         repo.replace(table, data[table])

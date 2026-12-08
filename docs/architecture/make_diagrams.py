@@ -113,12 +113,12 @@ def container_diagram() -> None:
     s.box(40, 250, 230, 130, "調整共有シート", "外部システム: Googleスプレッドシート",
           ["体験授業一覧・教室を", "先生が入力する"], EXTERNAL)
 
-    s.boundary(20, 440, 1060, 540, "体験授業調整AI", "Software System")
+    s.boundary(20, 440, 1060, 540, "KUMIT(体験授業の割り当て)", "Software System")
     s.box(40, 500, 340, 170, "Webアプリ", "Container: Databricks Apps / Dash(Python)",
           ["開催枠・イベント名・対応可能日・使えない教室、", "シートの取り込み、割り当て案の作成と",
            "ルール判定、理由・連絡文の下書き"], CONTAINER)
     s.box(740, 500, 310, 150, "データの取り込み", "Container: Google Apps Script",
-          ["フォーム送信時・シート更新時に、", "availability_raw / sheet_raw へ書き込む"], CONTAINER)
+          ["調整共有シートの更新時に、", "sheet_raw へ書き込む"], CONTAINER)
     s.cylinder(740, 760, 310, 170, "テーブル群", "Container: Delta Lake / Unity Catalog",
                ["マスター11種・開催枠・開催日・月次データ6種、", "フォーム回答・週の目安・設定",
                 "(スキーマ workspace.trial_class_scheduler)"])
@@ -140,7 +140,7 @@ def container_diagram() -> None:
             "SQLウェアハウス: databricks-sql-connector", at=(560, 720))
     s.arrow([(210, 670), (210, 1040)], ["文章の生成を依頼・返却", "(講師名は記号に置き換える)"],
             "HTTPS: serving-endpoints/…/invocations", at=(210, 800), both=True)
-    s.title("コンテナ図:体験授業調整システム(コードから作成・エージェントなし)",
+    s.title("コンテナ図:KUMIT(コードから作成・エージェントなし)",
             "補足:フォーム回答と調整共有シートは、Webアプリから Excel を選んで取り込むこともできる。"
             "ローカル確認時はテーブル群の代わりに SQLite を使う。")
     s.save("container.svg")

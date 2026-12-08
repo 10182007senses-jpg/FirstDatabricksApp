@@ -22,6 +22,7 @@ from .solver import new_id
 MASTER_TABLES = (
     "teacher", "genre", "genre_substitute", "course", "teacher_course",
     "software", "course_software", "room", "room_software", "course_room", "room_alternative",
+    "course_priority", "teacher_priority",
 )
 STATUS_LABEL = {"preparing": "準備中", "draft": "案", "confirmed": "確定", "contacted": "連絡済"}
 
@@ -268,6 +269,13 @@ class Repo:
                 r["course_id"], r["name"], r["genre_id"], r["capacity"], r["note"] or "")
         for r in self.read("teacher_course"):
             ctx.teacher_courses.setdefault(r["teacher_id"], set()).add(r["course_id"])
+        for r in self.read("course_priority"):
+            if r["rank"] is not None and r.get("genre_id"):
+                key = (r["genre_id"], r["course_id"])
+                ctx.genre_rank[key] = min(int(r["rank"]), ctx.genre_rank.get(key, int(r["rank"])))
+        for r in self.read("teacher_priority"):
+            if r["rank"] is not None:
+                ctx.teacher_rank[(r["course_id"], r["teacher_id"])] = int(r["rank"])
         for r in self.read("software"):
             ctx.software[r["software_id"]] = r["name"]
         for r in self.read("course_software"):
@@ -294,6 +302,9 @@ class Repo:
         for r in self.read("event", "day >= ? AND day <= ?", [first, last]):
             if r["event_name"]:
                 ctx.events[r["day"]] = r["event_name"]
+        for r in self.read("day_focus", "day >= ? AND day <= ?", [first, last]):
+            if r["genre_id"]:
+                ctx.day_focus[r["day"]] = r["genre_id"]
         # 過去の実績(早見表)。対象月より前の分だけ数える
         for r in self.read("history", "day < ?", [first]):
             t, c = r["teacher_id"], r["course_id"]
@@ -311,8 +322,6 @@ class Repo:
             for r in self.read("availability", "adjustment_id = ?", aid):
                 if r["slot_id"] in ctx.slots:
                     ctx.availability.add((r["teacher_id"], r["slot_id"]))
-            for r in self.read("week_target", "adjustment_id = ?", aid):
-                ctx.week_targets[(r["week_key"], r["genre_id"])] = int(r["target_count"] or 0)
             bundle.assignments = [
                 Assignment(r["assignment_id"], r["slot_id"], r["course_id"], r["teacher_id"], r["room_id"],
                            r["status"] or "draft", r["reason"] or "", bool(r["manual"]))
@@ -357,7 +366,7 @@ class Repo:
             self.delete("adjustment", "adjustment_id = ?", aid)
         counts["room_block"] = len(self.read("room_block", "slot_id LIKE ?", [f"{month}-%"]))
         self.delete("room_block", "slot_id LIKE ?", [f"{month}-%"])
-        for t in ("slot", "event"):
+        for t in ("slot", "event", "day_focus"):
             counts[t] = len(self.read(t, "day >= ? AND day <= ?", [first, last]))
             self.delete(t, "day >= ? AND day <= ?", [first, last])
         return counts
@@ -381,6 +390,11 @@ class Repo:
         rows = [{"day": d, "event_name": n.strip()} for d, n in sorted(names.items())
                 if n and n.strip() and first <= d <= last]
         self.replace("event", rows, "day >= ? AND day <= ?", [first, last])
+
+    def save_day_focus(self, month: str, focus: dict[date, str | None]) -> None:
+        first, last = month_range(month)
+        rows = [{"day": d, "genre_id": g} for d, g in sorted(focus.items()) if g and first <= d <= last]
+        self.replace("day_focus", rows, "day >= ? AND day <= ?", [first, last])
 
     def save_availability(self, month: str, pairs: set[tuple[str, str]]) -> None:
         adj = self.ensure_adjustment(month)

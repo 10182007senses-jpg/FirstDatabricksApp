@@ -77,9 +77,17 @@ def test_quickref_export_matches_sheet_layout(app_module):
     ws = load_workbook(BytesIO(quickref.build_quickref(b.assignments, b.ctx)))["202612"]
     assert ws["B3"].value == "イベント名" and "選べる体験授業" in ws["E3"].value
     days = [ws.cell(row=r, column=2).value for r in range(4, ws.max_row + 1, 4)]
+    days = [d for d in days if d is not None and d != "色の見方"]
     assert [d.date() for d in days] == sorted({s.day for s in b.ctx.slots.values()})
     assert ws["D4"].value == "ゲームお仕事体験"
     assert "先生" in ws["E5"].value  # 授業名の下の行は「講師 教室」
+    # 授業のマスは系統ごとの色、表の下に色の見方
+    colors = quickref.genre_colors(b.ctx)
+    first = next(a for a in b.assignments if b.ctx.slots[a.slot_id].day == date(2026, 12, 6))
+    fills = {ws.cell(row=r, column=col).fill.fgColor.rgb for r in (4, 6) for col in range(5, 10)}
+    assert "FF" + colors[b.ctx.genre_of(first.course_id)] in fills
+    cells = [c.value for r in ws.iter_rows() for c in r]
+    assert "色の見方" in cells and all(g.name in cells for g in b.ctx.genres.values())
 
 
 def test_plan_tab_names_rows_without_slot(app_module):
@@ -103,9 +111,9 @@ def test_settings_store_only_changes_and_reset(app_module):
 
     repo = app_module.repo
     s = Settings()
-    s.w_r5 = 99
+    s.stale_days = 99
     repo.save_settings(s)
-    assert [r["setting_key"] for r in repo.read("app_setting")] == ["w_r5"]  # 変えた項目だけ
+    assert [r["setting_key"] for r in repo.read("app_setting")] == ["stale_days"]  # 変えた項目だけ
     body = str(app_module.render("settings", "2026", "12", 0)[0])
     assert "変更済み" in body and "2026年12月のデータを消す" in body
     repo.reset_settings()

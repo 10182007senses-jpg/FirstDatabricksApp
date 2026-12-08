@@ -1,4 +1,4 @@
-"""体験授業調整AI — Databricks Apps(Dash)の画面。
+"""KUMIT(クミット。体験授業の割り当て) — Databricks Apps(Dash)の画面。
 
 画面は表示と操作だけを担当し、計算は scheduler/manager.py の関数を呼びます。
 
@@ -21,10 +21,9 @@ import dash_mantine_components as dmc
 from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import llm, manager, messages, quickref, sample_data, sheet_import
+from scheduler import llm, manager, messages, quickref, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
-from scheduler.rules import week_label
 from scheduler.solver import new_id
 from theme import ACCENT, BORDER, MUTED, TABLE_STYLE, THEME
 
@@ -54,7 +53,7 @@ def ensure_schema() -> None:
 ensure_schema()
 llm_client = llm.LLMClient()
 
-app = dash.Dash(__name__, suppress_callback_exceptions=True, title="体験授業調整AI", update_title=None)
+app = dash.Dash(__name__, suppress_callback_exceptions=True, title="KUMIT｜体験授業の割り当て", update_title=None)
 # 読み上げソフトが日本語として読むように、ページの言語を指定する
 app.index_string = app.index_string.replace("<html>", '<html lang="ja">')
 server = app.server
@@ -175,7 +174,10 @@ def layout():
     months = [{"label": f"{v}月", "value": str(v)} for v in range(1, 13)]
     header = dmc.Group([
         dmc.Group([
-            dmc.Title("体験授業調整AI", order=1, size="h3", fw=700, style={"whiteSpace": "nowrap"}),
+            dmc.Group([
+                dmc.Title("KUMIT", order=1, size="h3", fw=800, style={"whiteSpace": "nowrap", "letterSpacing": "0.04em"}),
+                dmc.Text("体験授業の割り当て", size="xs", c="dimmed", style={"whiteSpace": "nowrap"}),
+            ], gap=8, align="baseline", wrap="nowrap"),
             dmc.Divider(orientation="vertical"),
             dmc.Text("対象月", size="sm", c="dimmed", style={"whiteSpace": "nowrap"}),
             dmc.Select(id="year", data=years, value=str(y), w=100, size="sm", allowDeselect=False,
@@ -265,7 +267,7 @@ def readiness(bundle) -> list[dict]:
         {"label": f"開催枠({len(c.slots)}枠)", "ok": bool(c.slots), "must": True,
          "todo": "「① 準備」で開催日の午前・午後を選んで保存する", "tab": "prep"},
         {"label": f"講師の対応可能日({len(offered)}人・{len(c.availability)}件)", "ok": bool(c.availability),
-         "must": True, "todo": "「① 準備」でフォームの回答を取り込む", "tab": "prep"},
+         "must": True, "todo": "「① 準備」で回答の Excel / CSV を取り込む", "tab": "prep"},
         {"label": "体験授業の系統" + (f"(未設定 {len(no_genre)}件)" if no_genre else ""), "ok": not no_genre,
          "must": False, "todo": "「マスター」の体験授業で系統を選ぶ(未設定の授業は R5 で見ません)", "tab": "master"},
         {"label": f"使えない教室・日時({len(c.room_blocks)}件)", "ok": bool(c.room_blocks), "must": False,
@@ -334,9 +336,10 @@ def _mark_dirty(*_):
 # 先生が直せる入力が変わったら「保存していない変更あり」にする(画面を作り直したときは変わらない)
 for _input in [
     Input({"type": "slot", "key": ALL}, "checked"), Input({"type": "event", "day": ALL}, "value"),
+    Input({"type": "focus", "day": ALL}, "value"),
     Input({"type": "av", "t": ALL, "s": ALL}, "checked"),
     # 表は、先生が編集・行の削除をしたときだけ変わる data_timestamp を見る
-    Input("blocks-table", "data_timestamp"), Input("targets-table", "data_timestamp"),
+    Input("blocks-table", "data_timestamp"),
     Input("plan-table", "data_timestamp"), Input({"type": "master", "name": ALL}, "data_timestamp"),
     Input({"type": "setting", "key": ALL}, "value"),
     # マスターの「行を追加」(使えない教室・割り当て表の行の追加は、それぞれのコールバックで変更ありにしている)
@@ -399,13 +402,14 @@ def prep_tab(bundle):
     if not c.teachers or not c.rooms or not c.courses:
         return alert("先に「マスター」で調整共有シート(体験授業一覧・教室)を取り込んでください。"
                      "動きを試すだけなら、マスターの「デモデータを入れる」が使えます。", "info")
-    return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle), target_card(bundle)])
+    return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle)])
 
 
 def slot_card(bundle):
     c = bundle.ctx
     year, month = int(bundle.month[:4]), int(bundle.month[5:7])
     picked = set(c.slots)
+    genre_options = [{"label": g.name, "value": g.genre_id} for g in sorted(c.genres.values(), key=lambda g: g.name)]
     head = dmc.TableThead(dmc.TableTr([dmc.TableTh(w, style={"textAlign": "center"}) for w in WEEKDAYS]))
     rows = []
     for week in calendar.Calendar(firstweekday=0).monthdatescalendar(year, month):
@@ -416,13 +420,21 @@ def slot_card(bundle):
                 continue
             weekend = d.weekday() >= 5
             cells.append(dmc.TableTd(dmc.Stack([
-                dmc.Text(str(d.day), fw=600, size="sm", c=ACCENT if weekend else "dark"),
+                dmc.Group([
+                    dmc.Text(str(d.day), fw=600, size="sm", c=ACCENT if weekend else "dark"),
+                    dmc.Button("午前午後", id={"type": "slot-both", "day": d.isoformat()}, size="compact-xs",
+                               variant="light", radius="sm",
+                               **{"aria-label": f"{d.month}/{d.day}の午前と午後をまとめて選ぶ・外す"}),
+                ], justify="space-between", gap=4, wrap="nowrap"),
                 dmc.Checkbox(id={"type": "slot", "key": slot_id_of(d, "AM")}, label="午前", size="xs",
                              checked=slot_id_of(d, "AM") in picked),
                 dmc.Checkbox(id={"type": "slot", "key": slot_id_of(d, "PM")}, label="午後", size="xs",
                              checked=slot_id_of(d, "PM") in picked),
                 dmc.TextInput(id={"type": "event", "day": d.isoformat()}, value=c.event_name(d),
                               placeholder="イベント名", size="xs", **{"aria-label": f"{d.month}/{d.day}のイベント名"}),
+                dmc.Select(id={"type": "focus", "day": d.isoformat()}, data=genre_options, value=c.day_focus.get(d),
+                           placeholder="優先する系統", size="xs", clearable=True,
+                           **{"aria-label": f"{d.month}/{d.day}に優先して入れたい系統"}),
             ], gap=4), style={"verticalAlign": "top"}))
         rows.append(dmc.TableTr(cells))
     table = dmc.Table([head, dmc.TableTbody(rows)], withTableBorder=True, withColumnBorders=True,
@@ -436,7 +448,8 @@ def slot_card(bundle):
             button("開催枠を保存", "slots-save", primary=True),
         ], gap="xs"),
         step="1",
-        hint="開催する日の午前・午後にチェックを入れ、早見表のイベント名(例:ゲームお仕事体験W)を書きます。"
+        hint="開催する日の午前・午後にチェックを入れ(「午前午後」ボタンで両方まとめて)、早見表のイベント名(例:ゲームお仕事体験W)と、"
+             "その日に優先して入れたい系統を選びます。"
              "授業は 10:20〜11:50/13:30〜15:00。3・7・8月は平日も選べます。",
     )
 
@@ -452,12 +465,28 @@ def pick_slots(_w, _c, ids):
     return [date.fromisoformat(i["key"][:10]).weekday() >= 5 for i in ids], True
 
 
+@app.callback(Output({"type": "slot", "key": ALL}, "checked", allow_duplicate=True),
+              Output("dirty", "data", allow_duplicate=True),
+              Input({"type": "slot-both", "day": ALL}, "n_clicks"),
+              State({"type": "slot", "key": ALL}, "checked"), State({"type": "slot", "key": ALL}, "id"),
+              prevent_initial_call=True)
+def pick_both_periods(_, checked, ids):
+    """日ごとの「午前午後」ボタン。両方入っていれば両方外し、そうでなければ両方入れる。"""
+    if not ctx.triggered or not ctx.triggered[0]["value"]:
+        raise PreventUpdate
+    day = ctx.triggered_id["day"]
+    mine = [i for i, x in enumerate(ids) if x["key"][:10] == day]
+    on = not all(checked[i] for i in mine)
+    return [on if i in mine else v for i, v in enumerate(checked)], True
+
+
 @app.callback(*NOTICE, Input("slots-save", "n_clicks"),
               State({"type": "slot", "key": ALL}, "checked"), State({"type": "slot", "key": ALL}, "id"),
               State({"type": "event", "day": ALL}, "value"), State({"type": "event", "day": ALL}, "id"),
+              State({"type": "focus", "day": ALL}, "value"), State({"type": "focus", "day": ALL}, "id"),
               *MONTH_STATE, prevent_initial_call=True)
 @action
-def save_slots(_, values, ids, names, name_ids, year, month):
+def save_slots(_, values, ids, names, name_ids, focus, focus_ids, year, month):
     mk = month_key(year, month)
     picks = [(date.fromisoformat(i["key"][:10]), i["key"][11:]) for v, i in zip(values, ids) if v]
     days = {d for d, _ in picks}
@@ -465,6 +494,8 @@ def save_slots(_, values, ids, names, name_ids, year, month):
               if date.fromisoformat(i["day"]) in days}
     removed = manager.change_slots(repo, mk, picks)
     repo.save_events(mk, events)
+    repo.save_day_focus(mk, {date.fromisoformat(i["day"]): g for g, i in zip(focus, focus_ids)
+                             if date.fromisoformat(i["day"]) in days})
     notes = []
     if removed["assignment"]:
         manual = f"(うち手で直した行{removed['manual']}件)" if removed["manual"] else ""
@@ -502,22 +533,15 @@ def availability_card(bundle):
     return section(
         "講師の対応可能日",
         dmc.Group([
-            button("フォームの回答を取り込む", "av-form"),
             upload_button("av-upload", "回答の Excel / CSV を選ぶ", accept=".xlsx,.csv"),
         ], gap="xs", mb="sm"),
         *body,
         button("対応可能日を保存", "av-save", primary=True) if slots else None,
         step="2",
-        hint=f"Googleフォームの回答(開催日ごとに午前午後/午前のみ/午後のみ/対応不可)を取り込みます。"
+        hint=f"Googleフォームの回答をスプレッドシートから Excel か CSV で書き出して選びます"
+             f"(開催日ごとに午前午後/午前のみ/午後のみ/対応不可)。フォームからの自動取り込みはしません。"
              f"講師はメールアドレス、なければ名前で照合します。現在 {len(c.availability)} 件。",
     )
-
-
-@app.callback(*NOTICE, Input("av-form", "n_clicks"), *MONTH_STATE, prevent_initial_call=True)
-@action
-def import_form(_, year, month):
-    n, notes = manager.import_availability_from_form(repo, month_key(year, month))
-    return done(availability_result(n), "success" if n else "warning", notes)
 
 
 def availability_result(n: int) -> str:
@@ -571,10 +595,10 @@ def block_card(bundle):
             {"name": "理由(行事名など)", "id": "reason"},
         ],
         dropdown={
-            "day": {"options": [{"label": f"{d.month}/{d.day}({WEEKDAYS[d.weekday()]})", "value": d.isoformat()}
+            "day": {"clearable": False, "options": [{"label": f"{d.month}/{d.day}({WEEKDAYS[d.weekday()]})", "value": d.isoformat()}
                                 for d in days]},
-            "period": {"options": [{"label": v, "value": v} for v in ("午前", "午後", "終日")]},
-            "room_id": {"options": [{"label": n, "value": r} for r, n in sorted(c.rooms.items(), key=lambda x: x[1])]},
+            "period": {"clearable": False, "options": [{"label": v, "value": v} for v in ("午前", "午後", "終日")]},
+            "room_id": {"clearable": False, "options": [{"label": n, "value": r} for r, n in sorted(c.rooms.items(), key=lambda x: x[1])]},
         },
         **TABLE_STYLE,
     )
@@ -619,44 +643,6 @@ def save_blocks(_, data, year, month):
     return done(f"使えない教室を{len(blocks)}枠分保存しました。", notes=notes)
 
 
-def target_card(bundle):
-    c = bundle.ctx
-    weeks = sorted({s.week_key for s in c.slots.values()})
-    genres = sorted(c.genres.values(), key=lambda g: g.name)
-    data = []
-    for w in weeks:
-        names = sorted({c.event_name(s.day) for s in c.slots.values() if s.week_key == w} - {""})
-        data.append({"week_key": w, "week": week_label(c, w), "event": "・".join(names),
-                     **{g.genre_id: c.week_targets.get((w, g.genre_id)) for g in genres}})
-    table = dash_table.DataTable(
-        id="targets-table", data=data, editable=True,
-        columns=[{"name": "週", "id": "week", "editable": False}, {"name": "イベント", "id": "event", "editable": False}]
-        + [{"name": f"{g.name}系", "id": g.genre_id, "type": "numeric"} for g in genres],
-        **TABLE_STYLE,
-    )
-    return section(
-        "週ごとの打ち出し方の目安(任意)",
-        table,
-        button("目安を保存", "targets-save", primary=True, mt="sm"),
-        step="4",
-        hint="イベント名を手がかりに、「この週はIT系を多めに」のような方針を系統ごとのコマ数で入れます(R6)。空欄なら考慮しません。",
-    )
-
-
-@app.callback(*NOTICE, Input("targets-save", "n_clicks"), State("targets-table", "data"), *MONTH_STATE,
-              prevent_initial_call=True)
-@action
-def save_targets(_, data, year, month):
-    targets = {}
-    for row in data or []:
-        for key, value in row.items():
-            if key in ("week", "week_key", "event") or value in (None, ""):
-                continue
-            targets[(row["week_key"], key)] = int(value)
-    repo.save_week_targets(month_key(year, month), targets)
-    return done("週ごとの目安を保存しました。")
-
-
 # ================================================================ ② 割り当て案
 
 FINDING_STYLE = {"must": ("orange", "filled"), "should": ("yellow", "light"), "warning": ("gray", "light")}
@@ -691,8 +677,6 @@ def plan_tab(bundle):
     buttons = dmc.Group([
         button("割り当て案を作り直す" if bundle.assignments else "割り当て案を作る", "plan-create", primary=True,
                disabled=locked),
-        button("AIで理由を読みやすくする", "plan-polish",
-               disabled=locked or not bundle.assignments or not llm_client.available),
         button("確定を解除", "plan-unconfirm") if locked
         else dmc.Button("この内容で確定する", id="plan-confirm", color="teal", size="sm", radius="md",
                         disabled=bool(rv.must) or not bundle.assignments),
@@ -704,7 +688,9 @@ def plan_tab(bundle):
     data = [
         {"assignment_id": a.assignment_id, "slot_id": a.slot_id, "course_id": a.course_id,
          "teacher_id": a.teacher_id, "room_id": a.room_id, "reason": a.reason,
-         "event": c.event_name(c.slots[a.slot_id].day) if a.slot_id in c.slots else ""}
+         "event": c.event_name(c.slots[a.slot_id].day) if a.slot_id in c.slots else "",
+         "others": "、".join(solver.free_teachers(c.slots[a.slot_id].day, bundle.assignments, c))
+         if a.slot_id in c.slots else ""}
         for a in bundle.assignments
     ]
     table = dash_table.DataTable(
@@ -715,31 +701,33 @@ def plan_tab(bundle):
             {"name": "体験授業", "id": "course_id", "presentation": "dropdown"},
             {"name": "講師", "id": "teacher_id", "presentation": "dropdown"},
             {"name": "教室", "id": "room_id", "presentation": "dropdown"},
-            {"name": "理由", "id": "reason", "editable": False},
+            # 先生が講師を差し替えるときに見る(名前を見れば分かる)
+            {"name": "その日に空いている講師", "id": "others", "editable": False},
         ],
         dropdown={
             # 開催枠から外れた枠の行(古いデータ)も、ID のままではなく分かる名前で出す
-            "slot_id": {"options": [{"label": short_slot(s), "value": s.slot_id} for s in c.sorted_slots()]
+            "slot_id": {"clearable": False, "options": [{"label": short_slot(s), "value": s.slot_id} for s in c.sorted_slots()]
                         + [{"label": f"(開催枠なし){sid[5:7].lstrip('0')}/{sid[8:10].lstrip('0')} "
                                      f"{PERIOD_LABEL.get(sid[11:], sid[11:])}", "value": sid}
                            for sid in sorted({a.slot_id for a in bundle.assignments} - set(c.slots))]},
-            "course_id": {"options": [{"label": x.name, "value": x.course_id}
+            "course_id": {"clearable": False, "options": [{"label": x.name, "value": x.course_id}
                                       for x in sorted(c.courses.values(), key=lambda x: x.name)]},
-            "teacher_id": {"options": [{"label": t.name, "value": t.teacher_id}
+            "teacher_id": {"clearable": False, "options": [{"label": t.name, "value": t.teacher_id}
                                        for t in sorted(c.teachers.values(), key=lambda t: t.name) if t.active]},
-            "room_id": {"options": [{"label": n, "value": r} for r, n in sorted(c.rooms.items(), key=lambda x: x[1])]},
+            "room_id": {"clearable": False,
+                        "options": [{"label": n, "value": r} for r, n in sorted(c.rooms.items(), key=lambda x: x[1])]},
         },
         style_data_conditional=[
             {"if": {"row_index": i}, "backgroundColor": "#fff4e6", "borderLeft": "3px solid #fd7e14"}
             for i, row in enumerate(data) if row["assignment_id"] in flagged
-        ] + [{"if": {"column_id": ["reason", "event"]}, "color": MUTED}],
+        ] + [{"if": {"column_id": ["event", "others"]}, "color": MUTED}],
         style_cell_conditional=[
             {"if": {"column_id": "slot_id"}, "minWidth": "150px"},
             {"if": {"column_id": "event"}, "minWidth": "130px"},
             {"if": {"column_id": "course_id"}, "minWidth": "250px"},
             {"if": {"column_id": "teacher_id"}, "minWidth": "120px"},
             {"if": {"column_id": "room_id"}, "minWidth": "90px"},
-            {"if": {"column_id": "reason"}, "minWidth": "340px"},
+            {"if": {"column_id": "others"}, "minWidth": "200px"},
         ],
         **TABLE_STYLE,
     )
@@ -785,23 +773,28 @@ def plan_tab(bundle):
 def quickref_view(bundle, flagged: set[str]):
     """案を、早見表と同じ並び(1日ごと、授業名と「講師 教室」、※午前のみ・午後のみ)で見せる。読むだけ。"""
     c = bundle.ctx
-    rows = []
+    colors = quickref.genre_colors(c)
+    legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
+        dmc.Badge(g.name, radius="sm", variant="outline", color="gray",
+                  style={"background": "#" + colors[g.genre_id], "color": "#333"})
+        for g in sorted(c.genres.values(), key=lambda g: g.name)], gap=6, mb="xs")
+    rows = [legend]
     for day, courses in quickref.day_courses(bundle.assignments, c).items():
         cards = [
             dmc.Paper([
                 dmc.Text(name.replace("\n", " "), size="sm", fw=600),
-                dmc.Text(who, size="xs", c="dimmed"),
+                dmc.Text(f"{c.genre_name(g) if g else '系統なし'} / {who}", size="xs", c="dimmed"),
             ], withBorder=True, radius="sm", p="xs",
-                style={"background": "#fff4e6" if ids & flagged else "#fffbea",
-                       "borderLeft": "3px solid #fd7e14" if ids & flagged else None, "minWidth": 180})
-            for name, who, _, ids in courses
+                style={"background": "#" + colors.get(g, quickref.NO_GENRE_COLOR),
+                       "borderLeft": "4px solid #fd7e14" if ids & flagged else None, "minWidth": 180})
+            for name, who, _, ids, g in courses
         ]
         rows.append(dmc.Group([
             dmc.Stack([dmc.Text(f"{day.month}/{day.day}({WEEKDAYS[day.weekday()]})", fw=700),
                        dmc.Text(c.event_name(day) or "", size="xs", c="dimmed")], gap=0, w=150),
             dmc.Group(cards, gap="xs", style={"flex": 1}),
         ], align="flex-start", wrap="nowrap", py="sm", style={"borderBottom": f"1px solid {BORDER}"}))
-    return dmc.Stack(rows, gap=0) if rows else dmc.Text("割り当てがありません。", size="sm", c="dimmed")
+    return dmc.Stack(rows, gap=0) if len(rows) > 1 else dmc.Text("割り当てがありません。", size="sm", c="dimmed")
 
 
 @app.callback(*NOTICE, Input("plan-create", "n_clicks"), *MONTH_STATE, prevent_initial_call=True)
@@ -814,21 +807,13 @@ def create_plan(_, year, month):
     return done(f"{n}件の割り当て案を作りました。内容を確認し、必要なら直してから確定してください。")
 
 
-@app.callback(*NOTICE, Input("plan-polish", "n_clicks"), *MONTH_STATE, prevent_initial_call=True)
-@action
-def polish_plan(_, year, month):
-    if manager.polish_reasons(repo, month_key(year, month), llm_client):
-        return done("理由の文をAIで整えました(講師名はAIに渡していません)。")
-    return done("AIを呼び出せなかったため、理由は元の文のままです。", "warning")
-
-
 @app.callback(Output("plan-table", "data"), Output("dirty", "data", allow_duplicate=True),
               Input("plan-add", "n_clicks"), State("plan-table", "data"), prevent_initial_call=True)
 def add_plan_row(n, data):
     if not n:
         raise PreventUpdate
     return (data or []) + [{"assignment_id": "", "slot_id": None, "course_id": None, "teacher_id": None,
-                            "room_id": None, "event": "", "reason": "(新しい行。保存すると理由が付きます)"}], True
+                            "room_id": None, "event": "", "reason": ""}], True
 
 
 @app.callback(*NOTICE, Input("plan-save", "n_clicks"), State("plan-table", "data"),
@@ -972,6 +957,14 @@ MASTERS = [
       ("valid_until", "期限", "date", True), ("note", "メモ", "text", True)]),
     ("teacher", "講師", "体験授業一覧の講師名から取り込みます。メールアドレスはフォーム回答の照合で覚えます。",
      [("name", "名前", "text", False), ("active", "在籍中", "bool", False), ("email", "メールアドレス", "text", False)]),
+    ("course_priority", "授業の優先度", "調整共有シート「優先度」から取り込みます。系統ごとの順位で、1 がいちばん優先。"
+     "1つの授業が複数の系統に載ることがあります。表にない授業は各系統の最下位になります。",
+     [("genre_id", "系統", "ref:genre", True), ("course_id", "体験授業", "ref:course", True),
+      ("rank", "順位", "int", True)]),
+    ("teacher_priority", "講師の優先順位", "体験授業一覧の行の順から取り込みます(同じ授業なら上の行の講師ほど優先。1 がいちばん)。"
+     "表の右の「その日に空いている講師」は名前順です。",
+     [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
+      ("rank", "優先順位", "int", True)]),
     ("teacher_course", "講師×授業", "どの講師がどの体験授業を担当できるか(1つの授業を複数の講師が担当します)。",
      [("teacher_id", "講師", "ref:teacher", False), ("course_id", "体験授業", "ref:course", False)]),
     ("course_room", "授業×教室", "体験授業一覧の「優先して入れる教室」「予備教室」。優先→予備の順に使います。",
@@ -1003,10 +996,10 @@ def master_tab(bundle):
             col = {"name": title, "id": field, "editable": can_edit}
             if kind == "bool" and can_edit:
                 col["presentation"] = "dropdown"
-                dropdown[field] = {"options": YES_NO}
+                dropdown[field] = {"clearable": False, "options": YES_NO}
             elif kind.startswith("ref:") and can_edit:
                 col["presentation"] = "dropdown"
-                dropdown[field] = {"options": [{"label": n, "value": i} for i, n in
+                dropdown[field] = {"clearable": False, "options": [{"label": n, "value": i} for i, n in
                                                sorted(names[kind[4:]].items(), key=lambda x: x[1])]}
             columns.append(col)
         for r in rows:
@@ -1044,7 +1037,6 @@ def master_tab(bundle):
         section(
             "調整共有シートから取り込む",
             dmc.Group([
-                button("シートの内容を取り込む", "master-sheet", primary=True),
                 upload_button("master-upload", "調整共有シートの Excel を選ぶ", accept=".xlsx"),
                 upload_button("history-upload", "過去の早見表の Excel を選ぶ", accept=".xlsx"),
                 demo,
@@ -1052,7 +1044,9 @@ def master_tab(bundle):
             hint="「体験授業一覧」(授業・講師・必要なソフト・優先教室・予備教室・定員)と「教室」(教室ごとのソフト)を読み込みます。"
                  "講師・授業・教室を直すときは、スプレッドシートを直してから取り込み直してください。系統の設定は残ります。"
                  "過去の早見表を取り込むと、案を作るとき「その講師がいつも受け持つ授業」「よく開く授業」を優先します"
-                 "(調整共有シートを取り込んでから選んでください)。",
+                 "(調整共有シートを取り込んでから選んでください)。"
+                 "「優先度」シート(系統ごとの授業の順位)と、体験授業一覧の講師の行の順(優先する講師が上)も一緒に読み、"
+                 "案はこの順に組みます。",
         ),
         # 保存して画面を読み直しても、開いていたタブに戻る
         dmc.Tabs([dmc.TabsList(tabs)] + panels, id="master-tabs", value="course", persistence=True,
@@ -1092,6 +1086,12 @@ def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
                     row[field] = date.fromisoformat(text) if text else None
                 except ValueError:
                     raise ValueError(f"{n}行目の「{title}」は 2027-02-28 の形で入れてください(入力:{value})")
+            elif kind == "int":
+                text = str(value if value is not None else "").strip()
+                try:
+                    row[field] = int(float(text)) if text else None
+                except ValueError:
+                    raise ValueError(f"{n}行目の「{title}」は数字で入れてください(入力:{value})")
             else:
                 row[field] = str(value).strip() if value not in (None, "") else None
         required = [f for f, _, k, _ in spec if k.startswith("ref:") or (k == "text" and f == "name")]
@@ -1125,14 +1125,9 @@ def save_master(_, all_data, ids):
 def imported(counts, notes):
     text = "取り込みました:" + "、".join(
         f"{lbl}{counts[t]}件" for t, lbl in (("course", "体験授業"), ("teacher", "講師"), ("room", "教室"),
-                                            ("course_room", "授業×教室")) if t in counts)
+                                            ("course_room", "授業×教室"), ("course_priority", "授業の優先度"))
+        if t in counts)
     return done(text, "warning" if notes else "success", notes)
-
-
-@app.callback(*NOTICE, Input("master-sheet", "n_clicks"), prevent_initial_call=True)
-@action
-def import_sheet(_):
-    return imported(*manager.import_masters_from_sheet_raw(repo))
 
 
 @app.callback(*NOTICE, Input("master-upload", "contents"), prevent_initial_call=True)
@@ -1164,15 +1159,7 @@ def seed_demo(_, year, month):
 # ================================================================ 設定
 
 SETTING_LABELS = [
-    ("per_slot_target", "1枠あたりの授業数の目安", "この数までは積極的に埋めます"),
-    ("per_slot_max", "1枠あたりの授業数の上限", "これを超えては入れません"),
-    ("w_r5", "重み:同じ系統が2週続けて空かない(R5)", ""),
-    ("w_r8", "重み:どの講師も月に1回(R8)", ""),
-    ("w_r6", "重み:週ごとの目安に近づける(R6)", ""),
-    ("w_r10", "重み:3月は空き教室を残す(R10)", ""),
-    ("w_fill", "重み:枠を目安の数まで埋める", ""),
-    ("w_balance", "重み:特定の講師に偏らせない", ""),
-    ("w_history", "重み:過去の早見表でよくある組み合わせを優先", "0 にすると実績を使わない"),
+    ("per_slot_target", "1枠あたりの授業数の目安", "案はこの数まで埋めます"),
     ("reserve_rooms", "3月に各枠で残す空き教室の数", ""),
     ("stale_days", "ソフト情報の確認日が古いとみなす日数", "これより古い情報を使うと警告を出します"),
 ]
