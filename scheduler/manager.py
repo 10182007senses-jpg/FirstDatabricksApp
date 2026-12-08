@@ -477,11 +477,11 @@ def export_csv(assignments: list[Assignment], ctx: Context) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     # 右端に、その日に空いている講師を並べる。先生は名前を見れば分かるので、差し替えに使う
-    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "理由", "その日に空いている講師"])
+    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "その日に空いている講師"])
     for a in assignments:
         slot = ctx.slots.get(a.slot_id)
         if slot:
             others = "、".join(solver.free_teachers(slot.day, assignments, ctx))
             w.writerow([slot.day.isoformat(), PERIOD_LABEL[slot.period], ctx.course_name(a.course_id),
-                        ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id), a.reason, others])
+                        ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id), others])
     return "﻿" + buf.getvalue()

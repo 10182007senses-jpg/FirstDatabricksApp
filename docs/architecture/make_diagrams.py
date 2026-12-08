@@ -113,7 +113,7 @@ def container_diagram() -> None:
     s.box(40, 250, 230, 130, "調整共有シート", "外部システム: Googleスプレッドシート",
           ["体験授業一覧・教室を", "先生が入力する"], EXTERNAL)
 
-    s.boundary(20, 440, 1060, 540, "体験授業調整AI", "Software System")
+    s.boundary(20, 440, 1060, 540, "体験授業調整システム", "Software System")
     s.box(40, 500, 340, 170, "Webアプリ", "Container: Databricks Apps / Dash(Python)",
           ["開催枠・イベント名・対応可能日・使えない教室、", "シートの取り込み、割り当て案の作成と",
            "ルール判定、理由・連絡文の下書き"], CONTAINER)
