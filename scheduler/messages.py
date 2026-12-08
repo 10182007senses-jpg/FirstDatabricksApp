@@ -84,18 +84,12 @@ def hp_schedule(assignments: list[Assignment], ctx: Context) -> list[str]:
 def _templates(ctx: Context, sender: str) -> dict[str, tuple[str, str]]:
     m = _month_label(ctx)
     sign = f"広報 {sender}" if sender else "広報担当"
+    # 広報の先生がふだん送っている依頼メールの形。設定画面で文面を変えていれば、そちらを使う
+    subj, body = _templates_raw()["notice"]
+    subj = ctx.settings.mail_subject.strip() or subj
+    body = ctx.settings.mail_body.strip() or body
     return {
-        # 広報の先生がふだん送っている依頼メールの形
-        "notice": (
-            f"【確認後ご返信願い】{m}の体験授業依頼日について",
-            "{name}先生\n\nお世話になります。\n" + (sender or "広報") + "です。\n\n"
-            f"お待たせいたしました。\n{m}の体験授業依頼日について、以下日程でご依頼させていただきたく"
-            "ご連絡させていただきました。\n\n"
-            f"{PLACEHOLDER}\n\n"
-            "体験授業の日程は、ご回答いただいた日程から調整しております。\n"
-            "確認後、ご返信の程お願い致します。\n\n"
-            "どうぞ、引き続きよろしくお願いいたします。",
-        ),
+        "notice": (_fill(subj, m, sender), _fill(body, m, sender)),
         "thanks": (
             f"【体験授業】{m}の日程ご回答のお礼",
             "{name}先生\n\nお疲れさまです。" + sign + "です。\n"
@@ -114,6 +108,34 @@ def _templates(ctx: Context, sender: str) -> dict[str, tuple[str, str]]:
             "どうぞよろしくお願いいたします。\n\n" + sign,
         ),
     }
+
+
+# 依頼メールのひな形に書ける差し込み(設定画面で文面を変えるとき)
+FIELDS = {"{月}": "対象月(例: 12月)", "{先生名}": "講師の名前(「先生」は付けない)",
+          "{差出人}": "差出人の名前", "{日程}": "日付・時間帯・朝礼と授業の時間(割り当てから自動)"}
+
+
+def default_notice() -> tuple[str, str]:
+    """依頼メールの標準の文面(差し込みは {月} などのまま)。設定画面の初期値に使う。"""
+    return _templates_raw()["notice"]
+
+
+def _templates_raw() -> dict[str, tuple[str, str]]:
+    return {"notice": (
+        "【確認後ご返信願い】{月}の体験授業依頼日について",
+        "{先生名}先生\n\nお世話になります。\n{差出人}です。\n\n"
+        "お待たせいたしました。\n{月}の体験授業依頼日について、以下日程でご依頼させていただきたく"
+        "ご連絡させていただきました。\n\n"
+        "{日程}\n\n"
+        "体験授業の日程は、ご回答いただいた日程から調整しております。\n"
+        "確認後、ご返信の程お願い致します。\n\n"
+        "どうぞ、引き続きよろしくお願いいたします。",
+    )}
+
+
+def _fill(text: str, month: str, sender: str) -> str:
+    return (text.replace("{月}", month).replace("{差出人}", sender or "広報")
+            .replace("{先生名}", "{name}").replace("{日程}", PLACEHOLDER))
 
 
 def _polish(body: str, ctx: Context, client: llm.LLMClient | None) -> str:

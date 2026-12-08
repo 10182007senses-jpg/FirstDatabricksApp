@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date
 
-from .models import Assignment, Context, Slot
+from .models import Assignment, Context, Slot, week_key_of
 
 MUST = "must"
 SHOULD = "should"
@@ -94,6 +94,27 @@ def r5_gaps(coverage: dict, ctx: Context) -> list[tuple[str, str, str]]:
                 continue
             if not is_covered(coverage, ctx, w1, genre_id) and not is_covered(coverage, ctx, w2, genre_id):
                 gaps.append((genre_id, w1, w2))
+    return gaps
+
+
+def key_course_gaps(assignments: list[Assignment], ctx: Context) -> list[tuple[str, str, str]]:
+    """重点授業(優先度の表の黄色いマス)が2週続けて入っていない (授業, 前の週, 後の週)。後の週が今月のものだけ。
+    代わりの授業(例: デジタルイラスト → キャラクターデザイン)が入っていれば入っているとみなす(ルール一覧 No.5)。"""
+    weeks, current = week_sequence(ctx)
+    held: dict[str, set[str]] = defaultdict(set)  # 授業 -> 入っている週
+    for c, days in ctx.course_days.items():
+        for d in days:
+            held[c].add(week_key_of(d))
+    for a in assignments:
+        slot = ctx.slots.get(a.slot_id)
+        if slot:
+            held[a.course_id].add(slot.week_key)
+    gaps = []
+    for k, sub in ctx.key_courses.items():
+        have = held[k] | (held[sub] if sub else set())
+        for w1, w2 in zip(weeks, weeks[1:]):
+            if w2 in current and w1 not in have and w2 not in have:
+                gaps.append((k, w1, w2))
     return gaps
 
 
@@ -199,10 +220,17 @@ def check_should(assignments: list[Assignment], ctx: Context) -> list[Finding]:
     findings: list[Finding] = []
     coverage = genre_coverage(assignments, ctx)
 
-    for genre_id, w1, w2 in r5_gaps(coverage, ctx):
-        findings.append(Finding(
-            "R5", SHOULD,
-            f"{ctx.genre_name(genre_id)}系が2週続けて空いています({week_label(ctx, w1)}・{week_label(ctx, w2)})"))
+    if ctx.key_courses:  # 重点授業(黄色いマス)が決まっていれば、その授業で見る
+        for course_id, w1, w2 in key_course_gaps(assignments, ctx):
+            findings.append(Finding(
+                "R5", SHOULD,
+                f"重点授業「{ctx.course_name(course_id)}」が2週続けて入っていません"
+                f"({week_label(ctx, w1)}・{week_label(ctx, w2)})"))
+    else:
+        for genre_id, w1, w2 in r5_gaps(coverage, ctx):
+            findings.append(Finding(
+                "R5", SHOULD,
+                f"{ctx.genre_name(genre_id)}系が2週続けて空いています({week_label(ctx, w1)}・{week_label(ctx, w2)})"))
     for week, genre_id, have, target in r6_shortfalls(coverage, ctx):
         findings.append(Finding(
             "R6", SHOULD,
@@ -226,6 +254,10 @@ def check_warnings(assignments: list[Assignment], ctx: Context) -> list[Finding]
         slot = ctx.slots.get(a.slot_id)
         if slot is None:
             continue
+        if slot.period != "AM" and "".join(ctx.course_name(a.course_id).split()).startswith("Myスクール"):
+            findings.append(Finding(
+                "Myスクール", WARNING,
+                f"{slot.label}「{ctx.course_name(a.course_id)}」:Myスクール授業は午前のみの開催です", (a.assignment_id,)))
         for software_id in stale_software(ctx, a.room_id, a.course_id, slot.day):
             if (a.room_id, software_id) in seen:
                 continue

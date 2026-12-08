@@ -5,7 +5,7 @@ import pytest
 
 from scheduler import llm, manager, messages, reasons, rules, sample_data, solver
 from scheduler.data_access import Repo, SqliteBackend
-from scheduler.models import Assignment, slot_id_of
+from scheduler.models import Assignment, RoomSoftware, Settings, slot_id_of
 
 MONTH = "2026-12"  # 日曜は 6, 13, 20, 27 日
 D1, D2, D3, D4 = date(2026, 12, 6), date(2026, 12, 13), date(2026, 12, 20), date(2026, 12, 27)
@@ -91,7 +91,7 @@ def test_generated_plan_has_no_must_violation_and_places_everyone(repo):
     per_slot = {}
     for a in plan:
         per_slot[a.slot_id] = per_slot.get(a.slot_id, 0) + 1
-    assert max(per_slot.values()) <= ctx.settings.per_slot_max
+    assert max(per_slot.values()) <= len(ctx.rooms)
 
 
 def test_generate_is_deterministic(repo):
@@ -256,10 +256,10 @@ def test_llm_output_that_drops_schedule_placeholder_is_rejected(repo):
 
 def test_settings_roundtrip(repo):
     s = repo.load_settings()
-    s.per_slot_max, s.stale_days = 4, 99
+    s.reserve_rooms, s.stale_days, s.mail_subject = 4, 99, "件名 {月}"
     repo.save_settings(s)
     loaded = repo.load_settings()
-    assert (loaded.per_slot_max, loaded.stale_days) == (4, 99)
+    assert (loaded.reserve_rooms, loaded.stale_days, loaded.mail_subject) == (4, 99, "件名 {月}")
 
 
 def test_llm_uses_ai_gateway_for_uc_model_service(monkeypatch):
@@ -434,3 +434,91 @@ def test_import_priority_sheet(repo):
     assert any("存在しない授業" in n for n in notes)
     assert any("1位と3位の両方" in n for n in notes)
     assert any("ゲーム類" in n and "【仮】" in n for n in notes)
+
+
+def test_key_course_goes_in_every_week(repo):
+    """重点授業(黄色いマス)は、前に開いてから1週間たっていれば、その日の最初に入れる。"""
+    repo.replace("key_course", [{"course_id": "c_vfx", "substitute_course_id": None}])
+    ctx = repo.load(MONTH).ctx
+    ctx.settings.per_slot_target = 1
+    plan = solver.generate(ctx)
+    weeks = {ctx.slots[a.slot_id].week_key for a in plan if a.course_id == "c_vfx"}
+    open_weeks = {s.week_key for s in ctx.slots.values()
+                  if any(t in ctx.teachers and "c_vfx" in ctx.teacher_courses.get(t, ()) for t, sid in
+                         ctx.availability if sid == s.slot_id)}
+    assert weeks == open_weeks
+    assert not [f for f in rules.check_should(plan, ctx) if f.rule == "R5" and "VFX" in f.message] or \
+        len(open_weeks) < len({s.week_key for s in ctx.slots.values()})
+
+
+def test_key_course_substitute_when_no_teacher(repo):
+    """重点授業を担当できる講師がいなければ、代わりの授業を入れる。"""
+    repo.replace("key_course", [{"course_id": "c_none", "substitute_course_id": "c_vfx"}])
+    repo.insert("course", [{"course_id": "c_none", "name": "講師のいない授業", "genre_id": "g_cg",
+                            "capacity": None, "note": ""}])
+    ctx = repo.load(MONTH).ctx
+    ctx.settings.per_slot_target = 1
+    plan = solver.generate(ctx)
+    first_day = min(ctx.slots[a.slot_id].day for a in plan if a.course_id == "c_vfx")
+    assert any(a.course_id == "c_vfx" for a in plan) and first_day == min(s.day for s in ctx.slots.values()
+                                                                          if any(sid == s.slot_id and "c_vfx" in ctx.teacher_courses.get(t, ())
+                                                                                 for t, sid in ctx.availability))
+
+
+def test_fills_all_rooms_and_moves_rooms_to_fit(repo):
+    """1枠には教室が埋まるまで入れる。空きがなければ、入れた授業の教室を移してあける。"""
+    ctx = repo.load(MONTH).ctx
+    plan = solver.generate(ctx)
+    assert rules.check_must(plan, ctx) == []
+    # 教室をあけられる場合: CG が教室1を使っていて、VFX は教室1でしか開けない。教室2は空いている
+    st = solver._State(ctx)
+    slot = next(iter(ctx.slots))
+    r1, r2, *others = list(ctx.rooms)
+    ctx.course_software = {"c_vfx": {"only_r1"}}
+    ctx.room_software = [RoomSoftware(r1, "only_r1", None, None, None)]
+    st.add(slot, "t_x", "c_cg", r1)
+    for r in others:
+        st.rooms[slot].add(r)
+    assert st.pick_room(slot, "c_vfx") is None
+    assert st.make_room([slot], "c_vfx") == r1 and st.assignments[0].room_id == r2
+
+
+def test_annex_rooms_only_as_alternative(repo):
+    """第三校舎など代わりの教室は、代わりとして決められた授業にだけ使う。"""
+    ctx = repo.load(MONTH).ctx
+    room = next(iter(ctx.rooms))
+    ctx.course_rooms = {c: {r: p for r, p in rs.items() if r != room} for c, rs in ctx.course_rooms.items()}
+    from scheduler.models import RoomAlternative
+    ctx.room_alternatives = [RoomAlternative("nothing", room, None, "")]
+    plan = solver.generate(ctx)
+    assert all(a.room_id != room for a in plan)
+
+
+def test_import_key_courses_from_yellow_cells(repo):
+    from scheduler import sheet_import
+    courses = {"c1": "デジタルイラスト体験", "c2": "Live2D体験", "c3": "キャラクターデザイン体験"}
+    rows = [[None, None, "クリエイター", "IT"], [None, 1, sheet_import.KEY_MARK + "デジタルイラスト体験", None],
+            [None, 2, "Live2D体験", None], [None, 3, "キャラクターデザイン体験", None]]
+    prio, _ = sheet_import.parse_priority_sheet(rows, courses, {"g": "クリエイター", "g2": "IT"})
+    assert {r["course_id"]: r["rank"] for r in prio} == {"c1": 1, "c2": 2, "c3": 3}
+    assert sheet_import.parse_key_courses(rows, courses, prio) == {"c1": "c2"}
+
+
+def test_mail_template_from_settings(repo):
+    repo.save_settings(Settings(mail_subject="{月}のお願い", mail_body="{先生名}先生へ\n{差出人}\n{日程}\n以上"))
+    bundle = repo.load(MONTH)
+    plan = solver.generate(bundle.ctx)
+    msgs = messages.build_messages(plan, bundle.ctx, "竹内")
+    notice = next(m for m in msgs if m.kind == "notice")
+    assert notice.subject == "12月のお願い" and "竹内" in notice.body and notice.body.endswith("以上")
+    assert messages.verify_messages(msgs, plan, bundle.ctx) == []
+
+
+def test_my_school_in_afternoon_is_warned(repo):
+    ctx = repo.load(MONTH).ctx
+    repo.insert("course", [{"course_id": "c_my", "name": "Myスクール授業 テスト", "genre_id": "g_cg",
+                            "capacity": None, "note": ""}])
+    ctx = repo.load(MONTH).ctx
+    pm = next(s for s in ctx.slots.values() if s.period == "PM")
+    a = Assignment("x", pm.slot_id, "c_my", next(iter(ctx.teachers)), next(iter(ctx.rooms)))
+    assert any(f.rule == "Myスクール" for f in rules.check_warnings([a], ctx))

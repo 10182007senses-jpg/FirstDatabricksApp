@@ -269,7 +269,7 @@ def readiness(bundle) -> list[dict]:
         {"label": f"講師の対応可能日({len(offered)}人・{len(c.availability)}件)", "ok": bool(c.availability),
          "must": True, "todo": "「① 準備」で回答の Excel / CSV を取り込む", "tab": "prep"},
         {"label": "体験授業の系統" + (f"(未設定 {len(no_genre)}件)" if no_genre else ""), "ok": not no_genre,
-         "must": False, "todo": "「マスター」の体験授業で系統を選ぶ(未設定の授業は R5 で見ません)", "tab": "master"},
+         "must": False, "todo": "「マスター」の体験授業で系統を選ぶ(系統ごとの優先度に使います)", "tab": "master"},
         {"label": f"使えない教室・日時({len(c.room_blocks)}件)", "ok": bool(c.room_blocks), "must": False,
          "todo": "教務側の行事がないか確かめ、あれば「① 準備」で登録する", "tab": "prep"},
     ]
@@ -682,7 +682,6 @@ def plan_tab(bundle):
                         disabled=bool(rv.must) or not bundle.assignments),
         button("CSVで保存", "plan-export", disabled=not bundle.assignments),
         button("早見表(Excel)で保存", "plan-quickref", disabled=not bundle.assignments),
-        None if locked else upload_button("plan-upload", "過去の割り当てCSVを読み込む"),
     ], gap="xs", mb="md")
 
     data = [
@@ -764,7 +763,9 @@ def plan_tab(bundle):
                    dmc.List([dmc.ListItem(dmc.Text(n, size="sm")) for n in rv.unplaced], size="sm")],
                   withBorder=True, radius="md", p="md", mb="sm") if rv.unplaced and bundle.assignments else None,
         section("割り当て表", views,
-                hint="セルを選ぶと直せます。左にオレンジの線がある行は、必ず守るルールに違反しています。"
+                hint="セルを選ぶと直せます。直したら「修正を保存して再チェック」を押してください(修正はこの画面だけで完結します)。"
+                     "午前はMyスクール・午後は通常の授業にしたいときは、その講師の午前の行の「体験授業」を Myスクール の授業に変えます。"
+                     "左にオレンジの線がある行は、必ず守るルールに違反しています。"
                      "「早見表の形で見る」では、広報と共有する早見表と同じ並び(1日ごと、午前午後まとめ)で確かめられます。")
         if bundle.assignments else alert("まだ案がありません。「割り当て案を作る」を押してください。", "info"),
     ])
@@ -842,13 +843,6 @@ def confirm_plan(_, year, month):
 def unconfirm_plan(_, year, month):
     manager.unconfirm(repo, month_key(year, month))
     return done("確定を解除しました。連絡文の下書きは作り直しになります。", "warning")
-
-
-@app.callback(*NOTICE, Input("plan-upload", "contents"), *MONTH_STATE, prevent_initial_call=True)
-@action
-def upload_plan(contents, year, month):
-    n, notes = manager.import_assignments_csv(repo, month_key(year, month), decode_upload(contents))
-    return done(f"{n}件の割り当てを読み込み、ルールをかけました。", "success" if n else "warning", notes)
 
 
 @app.callback(Output("download", "data"), Input("plan-export", "n_clicks"), *MONTH_STATE,
@@ -944,40 +938,41 @@ def mark_sent(_, year, month):
 # シートに列がない「系統」「代わりの系統」「代わりの教室(R11)」と、体験授業の系統だけをこの画面で直します。
 # (テーブル, タブ名, 説明, [(列, 見出し, 種類, この画面で直せるか)])  種類: text / bool / date / int / ref:参照先 / priority
 MASTERS = [
-    ("course", "体験授業", "体験授業一覧から取り込んだ授業。系統だけここで選びます(R5 の判定に使います)。",
-     [("name", "体験授業名", "text", False), ("genre_id", "系統", "ref:genre", True),
-      ("capacity", "定員目安", "int", False), ("note", "備考・準備事項", "text", False)]),
-    ("genre", "系統", "「2週続けて空けない」(R5)の対象にする系統は「はい」にします。",
-     [("name", "系統名", "text", True), ("r5_target", "R5の対象", "bool", True)]),
-    ("genre_substitute", "代わりの系統", "左の系統を入れられない週に、代わりにできる近い系統(例:CG → VFX)。",
-     [("genre_id", "系統", "ref:genre", True), ("substitute_genre_id", "代わりにできる系統", "ref:genre", True)]),
-    ("room_alternative", "代わりの教室", "工事中などに、元の教室の授業を入れてよい教室と期限(R11。ルール一覧 No.4)。"
-     "日付は 2027-02-28 の形で入れます。",
-     [("room_id", "元の教室", "ref:room", True), ("alt_room_id", "代わりの教室", "ref:room", True),
-      ("valid_until", "期限", "date", True), ("note", "メモ", "text", True)]),
-    ("teacher", "講師", "体験授業一覧の講師名から取り込みます。メールアドレスはフォーム回答の照合で覚えます。",
-     [("name", "名前", "text", False), ("active", "在籍中", "bool", False), ("email", "メールアドレス", "text", False)]),
-    ("course_priority", "授業の優先度", "調整共有シート「優先度」から取り込みます。系統ごとの順位で、1 がいちばん優先。"
-     "1つの授業が複数の系統に載ることがあります。表にない授業は各系統の最下位になります。",
+    ("course", "体験授業", "体験授業一覧から取り込んだ授業。この画面でも直せます(調整共有シートを取り込み直すと、シートの内容で上書きされます)。",
+     [("name", "体験授業名", "text", True), ("genre_id", "系統", "ref:genre", True),
+      ("capacity", "定員目安", "int", True), ("note", "備考・準備事項", "text", True)]),
+    ("course_priority", "授業の優先度", "系統ごとの授業の順位(1 がいちばん優先)。調整共有シート「優先度」から取り込みます。"
+     "1つの授業が複数の系統に載ることがあります。表にない授業は、どれも同じ順位で各系統の最後になります。",
      [("genre_id", "系統", "ref:genre", True), ("course_id", "体験授業", "ref:course", True),
       ("rank", "順位", "int", True)]),
-    ("teacher_priority", "講師の優先順位", "体験授業一覧の行の順から取り込みます(同じ授業なら上の行の講師ほど優先。1 がいちばん)。"
-     "表の右の「その日に空いている講師」は名前順です。",
+    ("key_course", "重点授業", "優先度の表の黄色いマスの授業。2週続けて空けないように、前に開いてから1週間たつと先に入れます"
+     "(ルール一覧 No.5)。入れられないときは「代わりの授業」を入れます(例:デジタルイラスト → キャラクターデザイン)。",
+     [("course_id", "重点授業", "ref:course", True), ("substitute_course_id", "代わりの授業", "optref:course", True)]),
+    ("teacher_priority", "講師の優先順位", "同じ授業なら上の行の講師ほど優先(1 がいちばん)。体験授業一覧の行の順から取り込みます。",
      [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
       ("rank", "優先順位", "int", True)]),
+    ("teacher", "講師", "体験授業一覧の講師名から取り込みます。メールアドレスはフォーム回答の照合で覚えます。",
+     [("name", "名前", "text", True), ("active", "在籍中", "bool", True), ("email", "メールアドレス", "text", True)]),
     ("teacher_course", "講師×授業", "どの講師がどの体験授業を担当できるか(1つの授業を複数の講師が担当します)。",
-     [("teacher_id", "講師", "ref:teacher", False), ("course_id", "体験授業", "ref:course", False)]),
-    ("course_room", "授業×教室", "体験授業一覧の「優先して入れる教室」「予備教室」。優先→予備の順に使います。",
-     [("course_id", "体験授業", "ref:course", False), ("room_id", "教室", "ref:room", False),
-      ("priority", "区分", "priority", False)]),
+     [("teacher_id", "講師", "ref:teacher", True), ("course_id", "体験授業", "ref:course", True)]),
+    ("course_room", "授業×教室", "体験授業一覧の「優先して入れる教室」「予備教室」。優先→予備の順、同じ区分なら順番の小さい教室から使います。",
+     [("course_id", "体験授業", "ref:course", True), ("room_id", "教室", "ref:room", True),
+      ("priority", "区分", "priority", True), ("sort_order", "順番", "int", True)]),
+    ("room", "教室", "教室シートから取り込みます。「使う」が「いいえ」の教室は割り当てに使いません。"
+     "第一校舎の使える教室が埋まるまで授業を入れます。",
+     [("name", "教室名", "text", True), ("usable", "使う", "bool", True)]),
+    ("room_alternative", "代わりの教室", "工事中などに、元の教室の授業を入れてよい教室と期限(R11。ルール一覧 No.4)。"
+     "ここに書いた教室(第三校舎など)は、代わりとしてだけ使います。日付は 2027-02-28 の形で入れます。",
+     [("room_id", "元の教室", "ref:room", True), ("alt_room_id", "代わりの教室", "ref:room", True),
+      ("valid_until", "期限", "date", True), ("note", "メモ", "text", True)]),
     ("course_software", "授業×ソフト", "授業に必要なソフト。ここにあるソフトが入った教室にだけ割り当てます(R2)。",
-     [("course_id", "体験授業", "ref:course", False), ("software_id", "ソフト", "ref:software", False)]),
-    ("room", "教室", "教室シートから取り込みます。「使用しない」の教室は割り当てに使いません。",
-     [("name", "教室名", "text", False), ("usable", "使う", "bool", False)]),
+     [("course_id", "体験授業", "ref:course", True), ("software_id", "ソフト", "ref:software", True)]),
     ("room_software", "教室×ソフト", "教室シートの「必要な教室環境/ソフト」。確認日が古いと警告が出ます(R10)。",
-     [("room_id", "教室", "ref:room", False), ("software_id", "ソフト", "ref:software", False),
-      ("confirmed_on", "確認日", "date", False)]),
-    ("software", "ソフト", "教室シートに出てくるソフト。", [("name", "ソフト名", "text", False)]),
+     [("room_id", "教室", "ref:room", True), ("software_id", "ソフト", "ref:software", True),
+      ("valid_from", "使える開始日", "date", True), ("valid_to", "使える終了日", "date", True),
+      ("confirmed_on", "確認日", "date", True)]),
+    ("software", "ソフト", "教室シートに出てくるソフト。", [("name", "ソフト名", "text", True)]),
+    ("genre", "系統", "体験授業一覧の「分野」。", [("name", "系統名", "text", True)]),
 ]
 MASTER_SPEC = {name: cols for name, _, _, cols in MASTERS}
 ID_COLUMN = {"teacher": "teacher_id", "course": "course_id", "genre": "genre_id",
@@ -997,10 +992,15 @@ def master_tab(bundle):
             if kind == "bool" and can_edit:
                 col["presentation"] = "dropdown"
                 dropdown[field] = {"clearable": False, "options": YES_NO}
-            elif kind.startswith("ref:") and can_edit:
+            elif (kind.startswith("ref:") or kind.startswith("optref:")) and can_edit:
                 col["presentation"] = "dropdown"
-                dropdown[field] = {"clearable": False, "options": [{"label": n, "value": i} for i, n in
-                                               sorted(names[kind[4:]].items(), key=lambda x: x[1])]}
+                dropdown[field] = {"clearable": kind.startswith("optref:"),
+                                   "options": [{"label": n, "value": i} for i, n in
+                                               sorted(names[kind.split(":")[1]].items(), key=lambda x: x[1])]}
+            elif kind == "priority" and can_edit:
+                col["presentation"] = "dropdown"
+                dropdown[field] = {"clearable": False, "options": [{"label": v, "value": v}
+                                                                   for v in PRIORITY_LABEL.values()]}
             columns.append(col)
         for r in rows:
             row = dict(r)
@@ -1023,10 +1023,10 @@ def master_tab(bundle):
             dmc.Text(hint, size="sm", c="dimmed", my="sm"),
             dash_table.DataTable(id={"type": "master", "name": table}, data=data, columns=columns,
                                  dropdown=dropdown, editable=editable,
-                                 row_deletable=editable and table != "course",
+                                 row_deletable=editable,
                                  page_size=50, **TABLE_STYLE),
             dmc.Group([
-                None if table == "course" else button("行を追加", {"type": "master-add", "name": table}),
+                button("行を追加", {"type": "master-add", "name": table}),
                 button(f"「{label}」を保存", {"type": "master-save", "name": table}, primary=True),
             ], gap="xs", mt="sm") if editable else None,
         ]), value=table))
@@ -1042,7 +1042,7 @@ def master_tab(bundle):
                 demo,
             ], gap="xs"),
             hint="「体験授業一覧」(授業・講師・必要なソフト・優先教室・予備教室・定員)と「教室」(教室ごとのソフト)を読み込みます。"
-                 "講師・授業・教室を直すときは、スプレッドシートを直してから取り込み直してください。系統の設定は残ります。"
+                 "取り込んだあとは、下の表でこの画面の中だけで直せます(取り込み直すと、シートの内容で上書きされます。重点授業の代わりの授業は残ります)。"
                  "過去の早見表を取り込むと、案を作るとき「その講師がいつも受け持つ授業」「よく開く授業」を優先します"
                  "(調整共有シートを取り込んでから選んでください)。"
                  "「優先度」シート(系統ごとの授業の順位)と、体験授業一覧の講師の行の順(優先する講師が上)も一緒に読み、"
@@ -1061,18 +1061,15 @@ def master_tab(bundle):
 def add_master_row(n, data, table_id):
     if not n:
         raise PreventUpdate
-    blank = {field: ("はい" if kind == "bool" else None if kind.startswith("ref:") else "")
+    blank = {field: ("はい" if kind == "bool" else None if "ref:" in kind else "")
              for field, _, kind, _ in MASTER_SPEC[table_id["name"]]}
     return (data or []) + [blank]
 
 
 def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
-    """画面で直せる表(系統・代わりの系統・代わりの教室・体験授業の系統)を、テーブルの行に戻す。"""
+    """画面で直した表を、テーブルの行に戻す。"""
     spec = MASTER_SPEC[table]
     id_col = ID_COLUMN.get(table)
-    if table == "course":  # 系統だけを差し替える。ほかの列は取り込んだ値のまま
-        genre = {r["course_id"]: r.get("genre_id") or None for r in data or []}
-        return [{**r, "genre_id": genre.get(r["course_id"], r["genre_id"])} for r in repo.read("course")]
     rows, seen = [], set()
     for n, raw in enumerate(data or [], start=1):
         row = {}
@@ -1086,6 +1083,9 @@ def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
                     row[field] = date.fromisoformat(text) if text else None
                 except ValueError:
                     raise ValueError(f"{n}行目の「{title}」は 2027-02-28 の形で入れてください(入力:{value})")
+            elif kind == "priority":
+                back = {v: k for k, v in PRIORITY_LABEL.items()}
+                row[field] = back.get(value, value) if value else None
             elif kind == "int":
                 text = str(value if value is not None else "").strip()
                 try:
@@ -1094,7 +1094,7 @@ def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
                     raise ValueError(f"{n}行目の「{title}」は数字で入れてください(入力:{value})")
             else:
                 row[field] = str(value).strip() if value not in (None, "") else None
-        required = [f for f, _, k, _ in spec if k.startswith("ref:") or (k == "text" and f == "name")]
+        required = [f for f, _, k, _ in spec if k.startswith("ref:") or k == "priority" or (k == "text" and f == "name")]
         if any(row[f] is None for f in required):
             if all(row[f] is None for f in required):
                 continue  # 空行は捨てる
@@ -1159,7 +1159,6 @@ def seed_demo(_, year, month):
 # ================================================================ 設定
 
 SETTING_LABELS = [
-    ("per_slot_target", "1枠あたりの授業数の目安", "案はこの数まで埋めます"),
     ("reserve_rooms", "3月に各枠で残す空き教室の数", ""),
     ("stale_days", "ソフト情報の確認日が古いとみなす日数", "これより古い情報を使うと警告を出します"),
 ]
@@ -1188,15 +1187,50 @@ def settings_tab(bundle):
     ]
     reset = dcc.ConfirmDialogProvider(
         dmc.Button("すべて初期値に戻す", variant="default", size="sm", radius="md"), id="settings-reset",
-        message="設定をすべて初期値に戻します。保存していた値は消えます。よろしいですか?")
-    return section(
-        "割り当ての作り方の設定",
-        dmc.Stack(rows, gap=0, maw=640),
-        dmc.Group([button("設定を保存", "settings-save", primary=True), reset], gap="xs", mt="md"),
+        message="設定(メールのひな形も)をすべて初期値に戻します。保存していた値は消えます。よろしいですか?")
+    subject, body = messages.default_notice()
+    mail = dmc.Stack([
+        dmc.TextInput(id="mail-subject", label="件名", value=s.mail_subject or subject, size="sm"),
+        dmc.Textarea(id="mail-body", label="本文", value=s.mail_body or body, autosize=True, minRows=12, size="sm"),
+        dmc.Text("差し込み:" + " / ".join(f"{k} = {v}" for k, v in messages.FIELDS.items())
+                 + "。{日程} は必ず1回入れてください(確定した割り当てと照合します)。", size="xs", c="dimmed"),
+        dmc.Group([button("メールのひな形を保存", "mail-save", primary=True),
+                   button("標準の文面に戻す", "mail-default")], gap="xs"),
+    ], gap="xs", maw=760)
+    return html.Div([
+        section(
+            "割り当ての作り方の設定",
+            dmc.Stack(rows, gap=0, maw=640),
+            dmc.Group([button("設定を保存", "settings-save", primary=True), reset], gap="xs", mt="md"),
+            hint="1枠には、第一校舎の使える教室が埋まるまで授業を入れます(授業の数は決めません)。",
+        ),
+        section("依頼メールのひな形", mail,
+                hint="「③ 連絡文」で作る依頼メール(【確認後ご返信願い】)の文面です。ここで直すと次に下書きを作るときから使います。"),
         danger_zone(bundle),
-        hint="なるべく守るルール(Should)どうしがぶつかったときは、重みが大きいほうを優先します。"
-             "初期値は仮のものです。先生と相談して決めた値に直してください。",
-    )
+    ])
+
+
+@app.callback(*NOTICE, Input("mail-save", "n_clicks"), State("mail-subject", "value"), State("mail-body", "value"),
+              prevent_initial_call=True)
+@action
+def save_mail(_, subject, body):
+    if "{日程}" not in (body or "") or (body or "").count("{日程}") != 1:
+        return alert("本文に {日程} を1回だけ入れてください。日付と時間はここに差し込みます。", "danger"), dash.no_update
+    s = repo.load_settings()
+    default_subject, default_body = messages.default_notice()
+    s.mail_subject = "" if (subject or "").strip() == default_subject else (subject or "").strip()
+    s.mail_body = "" if (body or "").strip() == default_body.strip() else (body or "").strip()
+    repo.save_settings(s)
+    return done("依頼メールのひな形を保存しました。次に下書きを作るときから使います。")
+
+
+@app.callback(*NOTICE, Input("mail-default", "n_clicks"), prevent_initial_call=True)
+@action
+def default_mail(_):
+    s = repo.load_settings()
+    s.mail_subject = s.mail_body = ""
+    repo.save_settings(s)
+    return done("依頼メールを標準の文面に戻しました。")
 
 
 @app.callback(*NOTICE, Input("settings-save", "n_clicks"),
@@ -1204,13 +1238,11 @@ def settings_tab(bundle):
               prevent_initial_call=True)
 @action
 def save_settings(_, values, ids):
-    s = Settings()
+    s = repo.load_settings()
     for value, i in zip(values, ids):
         if value in (None, "") or int(value) < 0:
             return alert("空欄または負の値があります。0以上の整数を入れてください。", "danger"), dash.no_update
         setattr(s, i["key"], int(value))
-    if s.per_slot_max < max(1, s.per_slot_target):
-        return alert("「上限」は「目安」以上、かつ1以上にしてください。", "danger"), dash.no_update
     repo.save_settings(s)
     return done("設定を保存しました。次に案を作るときから反映されます。")
 

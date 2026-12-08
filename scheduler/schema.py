@@ -35,6 +35,8 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     # teacher_priority: 体験授業一覧の行の順(同じ授業なら上の行の講師ほど優先)
     "course_priority": [("genre_id", "STRING"), ("course_id", "STRING"), ("rank", "INT")],
     "teacher_priority": [("course_id", "STRING"), ("teacher_id", "STRING"), ("rank", "INT")],
+    # 重点授業: 優先度の表の黄色いマス。2週続けて空けない(ルール一覧 No.5)。入れられないときは代わりの授業
+    "key_course": [("course_id", "STRING"), ("substitute_course_id", "STRING")],
     "software": [("software_id", "STRING"), ("name", "STRING")],
     "course_software": [("course_id", "STRING"), ("software_id", "STRING")],
     "room": [("room_id", "STRING"), ("name", "STRING"), ("usable", "BOOLEAN")],

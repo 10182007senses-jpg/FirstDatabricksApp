@@ -358,6 +358,16 @@ def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list],
         repo.replace("course_priority", rows)
         counts["course_priority"] = len(rows)
         notes = notes + more
+        # 重点授業(黄色いマス)。画面で直した代わりの授業は、取り込み直しても残す
+        keys = sheet_import.parse_key_courses(priority_rows, courses, rows)
+        if keys:
+            before = {r["course_id"]: r.get("substitute_course_id") for r in repo.read("key_course")}
+            key_rows = [{"course_id": k, "substitute_course_id": before.get(k) or sub} for k, sub in keys.items()]
+            repo.replace("key_course", key_rows)
+            counts["key_course"] = len(key_rows)
+            notes.append("重点授業(黄色いマス。2週続けて空けない):" + "、".join(
+                courses[r["course_id"]] + (f"(入れられないときは{courses.get(r['substitute_course_id'], '?')})"
+                                           if r["substitute_course_id"] else "") for r in key_rows))
         listed = {r["course_id"] for r in rows}
         missing = sorted(n for c, n in courses.items() if c not in listed)
         if missing:
