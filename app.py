@@ -1,4 +1,4 @@
-"""体験授業調整システム — Databricks Apps(Dash)の画面。
+"""KUMIT(クミット。体験授業の割り当て) — Databricks Apps(Dash)の画面。
 
 画面は表示と操作だけを担当し、計算は scheduler/manager.py の関数を呼びます。
 
@@ -53,7 +53,7 @@ def ensure_schema() -> None:
 ensure_schema()
 llm_client = llm.LLMClient()
 
-app = dash.Dash(__name__, suppress_callback_exceptions=True, title="体験授業調整システム", update_title=None)
+app = dash.Dash(__name__, suppress_callback_exceptions=True, title="KUMIT｜体験授業の割り当て", update_title=None)
 # 読み上げソフトが日本語として読むように、ページの言語を指定する
 app.index_string = app.index_string.replace("<html>", '<html lang="ja">')
 server = app.server
@@ -174,7 +174,10 @@ def layout():
     months = [{"label": f"{v}月", "value": str(v)} for v in range(1, 13)]
     header = dmc.Group([
         dmc.Group([
-            dmc.Title("体験授業調整システム", order=1, size="h3", fw=700, style={"whiteSpace": "nowrap"}),
+            dmc.Group([
+                dmc.Title("KUMIT", order=1, size="h3", fw=800, style={"whiteSpace": "nowrap", "letterSpacing": "0.04em"}),
+                dmc.Text("体験授業の割り当て", size="xs", c="dimmed", style={"whiteSpace": "nowrap"}),
+            ], gap=8, align="baseline", wrap="nowrap"),
             dmc.Divider(orientation="vertical"),
             dmc.Text("対象月", size="sm", c="dimmed", style={"whiteSpace": "nowrap"}),
             dmc.Select(id="year", data=years, value=str(y), w=100, size="sm", allowDeselect=False,
