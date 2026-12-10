@@ -140,3 +140,30 @@ def test_no_duplicate_callback_outputs(app_module):
 
     outs = Counter(cb["output"] for cb in app_module.app._callback_list)
     assert [o for o, n in outs.items() if n > 1] == []
+
+
+def test_plan_grid_matches_quickref_layout(app_module):
+    """割り当て案の画面は、出力する早見表と同じ並び(同じ layout)で、マスを押して直せる。"""
+    from scheduler import manager, quickref, sample_data
+
+    mod = app_module
+    month = "2026-12"
+    sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
+    sample_data.seed_month(mod.repo, month)
+    manager.create_plan(mod.repo, month)
+    b = mod.repo.load(month)
+    body = str(mod.render("plan", "2026", "12", 0)[0])
+    width, blocks = quickref.layout(b.assignments, b.ctx)
+    for blk in blocks:
+        for i, cell in enumerate(blk.cells):
+            assert f"'day': '{blk.day.isoformat()}', 'i': {i}" in body or f'"i": {i}' in body
+            if cell is not None:
+                assert cell.who in body
+    rows = [{"assignment_id": a.assignment_id, "slot_id": a.slot_id, "course_id": a.course_id,
+             "teacher_id": a.teacher_id, "room_id": a.room_id} for a in b.assignments]
+    day = blocks[0].day
+    busy = {r["teacher_id"] for r in rows if b.ctx.slots[r["slot_id"]].day == day}
+    labels = mod.teacher_data(b.ctx, day, rows)
+    flags = ["(授業あり)" in x["label"] for x in labels]
+    assert flags == sorted(flags)  # 空いている講師が先
+    assert all(("(授業あり)" in x["label"]) == (x["value"] in busy) for x in labels)

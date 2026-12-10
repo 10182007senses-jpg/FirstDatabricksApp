@@ -11,12 +11,13 @@
 from __future__ import annotations
 
 import io
+from dataclasses import dataclass
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from .models import Assignment, Context
-from .solver import free_teachers
+from .solver import free_teacher_ids
 
 WEEKDAY = "月火水木金土日"
 FONT = "メイリオ"
@@ -43,8 +44,32 @@ PER_COLUMN = 2  # 1列に上下2つ
 MIN_COLUMNS = 5  # 早見表は E〜I の5列
 
 
+@dataclass
+class Cell:
+    """早見表の授業の1マス(上下2行)。同じ日・授業・講師・教室の午前と午後は1マスにまとめる。"""
+    name: str  # 授業名(片方の時間帯だけなら「※午前のみ」などを付ける)
+    who: str  # 「講師名先生 教室」
+    periods: set[str]
+    ids: set[str]  # 割り当てID
+    genre_id: str | None
+    course_id: str
+    teacher_id: str
+    room_id: str
+
+
+@dataclass
+class DayBlock:
+    """早見表の1日分(4行のかたまり)。cells の i 番目は、列 i % width、上から i // width 段目。"""
+    day: object
+    weekday: str
+    event: str
+    span: str  # (午前＋午後) など
+    cells: list[Cell | None]
+    free: list[tuple[str, str]]  # その日に空いている講師 (ID, 表示名)
+
+
 def day_courses(assignments: list[Assignment], ctx: Context) -> dict:
-    """日付 -> [(授業名, 「講師 教室」, 時間帯の集合, 割り当てIDの集合, 系統ID)]。同じ授業・講師・教室の午前と午後は1つにまとめる。"""
+    """日付 -> [Cell]。午前午後の両方ある授業を先に、そのあと午前のみ・午後のみ。"""
     grouped: dict = {}
     for a in assignments:
         slot = ctx.slots.get(a.slot_id)
@@ -63,22 +88,34 @@ def day_courses(assignments: list[Assignment], ctx: Context) -> dict:
             elif periods == {"PM"}:
                 name += "\n※午後のみ"
             who = f"{ctx.teacher_name(teacher_id)}先生 {ctx.room_name(room_id)}"
-            rows.append((name, who, periods, {i for _, i in pairs}, ctx.genre_of(course_id)))
-        # 午前午後の両方ある授業を先に、そのあと午前のみ・午後のみ
-        rows.sort(key=lambda r: (len(r[2]) != 2, sorted(r[2]) != ["AM"], r[0]))
+            rows.append(Cell(name, who, periods, {i for _, i in pairs}, ctx.genre_of(course_id),
+                             course_id, teacher_id, room_id))
+        rows.sort(key=lambda r: (len(r.periods) != 2, sorted(r.periods) != ["AM"], r.name))
         out[day] = rows
     return out
 
 
-def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
+def layout(assignments: list[Assignment], ctx: Context) -> tuple[int, list[DayBlock]]:
+    """早見表の並び。出力する Excel(build_quickref)と画面(割り当て案)の両方がこれを使う。
+    (授業の列の数, 日ごとのかたまり) を返す。枠だけあって割り当てのない日も出す。"""
     by_day = day_courses(assignments, ctx)
-    colors = genre_colors(ctx)
-    # 枠だけあって割り当てのない日も、日付の行は出す
     for s in ctx.slots.values():
         by_day.setdefault(s.day, [])
     width = max([MIN_COLUMNS] + [-(-len(v) // PER_COLUMN) for v in by_day.values()])
-    first, last = 5, 5 + width - 1  # E 列 = 5
+    blocks = []
+    for day, courses in sorted(by_day.items()):
+        periods = {s.period for s in ctx.slots.values() if s.day == day}
+        span = "（午前＋午後)" if periods == {"AM", "PM"} else "（午前のみ)" if periods == {"AM"} else "（午後のみ)"
+        cells: list[Cell | None] = list(courses) + [None] * (width * PER_COLUMN - len(courses))
+        blocks.append(DayBlock(day, WEEKDAY[day.weekday()], ctx.event_name(day) or "", span, cells,
+                               free_teacher_ids(day, assignments, ctx)))
+    return width, blocks
 
+
+def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
+    width, blocks = layout(assignments, ctx)
+    colors = genre_colors(ctx)
+    first, last = 5, 5 + width - 1  # E 列 = 5
     wb = Workbook()
     ws = wb.active
     ws.title = ctx.target_month.replace("-", "")
@@ -104,29 +141,26 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.row_dimensions[3].height = 69
 
     row = 4
-    for day, courses in sorted(by_day.items()):
-        put(row, 2, day, size=22, fmt="m/d;@")
+    for b in blocks:
+        put(row, 2, b.day, size=22, fmt="m/d;@")
         ws.merge_cells(start_row=row, start_column=2, end_row=row + 3, end_column=2)
-        put(row, 3, WEEKDAY[day.weekday()], size=22)
+        put(row, 3, b.weekday, size=22)
         ws.merge_cells(start_row=row, start_column=3, end_row=row + 3, end_column=3)
-        periods = {s.period for s in ctx.slots.values() if s.day == day}
-        span = "（午前＋午後)" if periods == {"AM", "PM"} else "（午前のみ)" if periods == {"AM"} else "（午後のみ)"
-        put(row, 4, ctx.event_name(day) or "", fill=EVENT_FILL)
-        put(row + 1, 4, span, fill=EVENT_FILL)
+        put(row, 4, b.event, fill=EVENT_FILL)
+        put(row + 1, 4, b.span, fill=EVENT_FILL)
         put(row + 2, 4, TIME_TEXT, size=14, fill=EVENT_FILL)
         ws.merge_cells(start_row=row + 2, start_column=4, end_row=row + 3, end_column=4)
-        for i in range(width * PER_COLUMN):
+        for i, cell in enumerate(b.cells):
             col = first + i % width
             top = row + (i // width) * 2
-            if i < len(courses):
-                name, who = courses[i][:2]
-                fill = PatternFill("solid", fgColor="FF" + colors.get(courses[i][4], NO_GENRE_COLOR))
-                put(top, col, name, fill=fill)
-                put(top + 1, col, who, fill=fill)
+            if cell is not None:
+                fill = PatternFill("solid", fgColor="FF" + colors.get(cell.genre_id, NO_GENRE_COLOR))
+                put(top, col, cell.name, fill=fill)
+                put(top + 1, col, cell.who, fill=fill)
             else:
                 put(top, col, None)
                 put(top + 1, col, None)
-        cand = put(row, extra, "\n".join(free_teachers(day, assignments, ctx)) or None, size=12)
+        cand = put(row, extra, "\n".join(label for _, label in b.free) or None, size=12)
         cand.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
         cand.font = Font(name=FONT, size=12)
         ws.merge_cells(start_row=row, start_column=extra, end_row=row + 3, end_column=extra)
