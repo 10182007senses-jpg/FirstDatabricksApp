@@ -21,7 +21,7 @@ import dash_mantine_components as dmc
 from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import llm, manager, messages, quickref, sample_data, sheet_import, solver
+from scheduler import llm, manager, messages, quickref, rules, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
 from scheduler.solver import new_id
@@ -199,6 +199,7 @@ def layout():
             dcc.Store(id="pending-tab"),  # 保存していない変更があるときに、移ろうとしたタブ
             html.Div(id="unload-guard", style={"display": "none"}),
             dcc.Download(id="download"),
+            qr_modal(),
             dmc.Modal(id="leave-modal", title="保存していない変更があります", centered=True, radius="md", children=[
                 dmc.Text("このまま移ると、直した内容は消えます。先に保存ボタンを押してください。", size="sm"),
                 dmc.Group([
@@ -340,7 +341,7 @@ for _input in [
     Input({"type": "av", "t": ALL, "s": ALL}, "checked"),
     # 表は、先生が編集・行の削除をしたときだけ変わる data_timestamp を見る
     Input("blocks-table", "data_timestamp"),
-    Input("plan-table", "data_timestamp"), Input({"type": "master", "name": ALL}, "data_timestamp"),
+    Input({"type": "master", "name": ALL}, "data_timestamp"),
     Input({"type": "setting", "key": ALL}, "value"),
     # マスターの「行を追加」(使えない教室・割り当て表の行の追加は、それぞれのコールバックで変更ありにしている)
     Input({"type": "master-add", "name": ALL}, "n_clicks"),
@@ -684,64 +685,19 @@ def plan_tab(bundle):
         button("早見表(Excel)で保存", "plan-quickref", disabled=not bundle.assignments),
     ], gap="xs", mb="md")
 
-    data = [
-        {"assignment_id": a.assignment_id, "slot_id": a.slot_id, "course_id": a.course_id,
-         "teacher_id": a.teacher_id, "room_id": a.room_id, "reason": a.reason,
-         "event": c.event_name(c.slots[a.slot_id].day) if a.slot_id in c.slots else "",
-         "others": "、".join(solver.free_teachers(c.slots[a.slot_id].day, bundle.assignments, c))
-         if a.slot_id in c.slots else ""}
-        for a in bundle.assignments
-    ]
-    table = dash_table.DataTable(
-        id="plan-table", data=data, editable=not locked, row_deletable=not locked,
-        columns=[
-            {"name": "日付・時間帯", "id": "slot_id", "presentation": "dropdown"},
-            {"name": "イベント", "id": "event", "editable": False},
-            {"name": "体験授業", "id": "course_id", "presentation": "dropdown"},
-            {"name": "講師", "id": "teacher_id", "presentation": "dropdown"},
-            {"name": "教室", "id": "room_id", "presentation": "dropdown"},
-            # 先生が講師を差し替えるときに見る(名前を見れば分かる)
-            {"name": "その日に空いている講師", "id": "others", "editable": False},
-        ],
-        dropdown={
-            # 開催枠から外れた枠の行(古いデータ)も、ID のままではなく分かる名前で出す
-            "slot_id": {"clearable": False, "options": [{"label": short_slot(s), "value": s.slot_id} for s in c.sorted_slots()]
-                        + [{"label": f"(開催枠なし){sid[5:7].lstrip('0')}/{sid[8:10].lstrip('0')} "
-                                     f"{PERIOD_LABEL.get(sid[11:], sid[11:])}", "value": sid}
-                           for sid in sorted({a.slot_id for a in bundle.assignments} - set(c.slots))]},
-            "course_id": {"clearable": False, "options": [{"label": x.name, "value": x.course_id}
-                                      for x in sorted(c.courses.values(), key=lambda x: x.name)]},
-            "teacher_id": {"clearable": False, "options": [{"label": t.name, "value": t.teacher_id}
-                                       for t in sorted(c.teachers.values(), key=lambda t: t.name) if t.active]},
-            "room_id": {"clearable": False,
-                        "options": [{"label": n, "value": r} for r, n in sorted(c.rooms.items(), key=lambda x: x[1])]},
-        },
-        style_data_conditional=[
-            {"if": {"row_index": i}, "backgroundColor": "#fff4e6", "borderLeft": "3px solid #fd7e14"}
-            for i, row in enumerate(data) if row["assignment_id"] in flagged
-        ] + [{"if": {"column_id": ["event", "others"]}, "color": MUTED}],
-        style_cell_conditional=[
-            {"if": {"column_id": "slot_id"}, "minWidth": "150px"},
-            {"if": {"column_id": "event"}, "minWidth": "130px"},
-            {"if": {"column_id": "course_id"}, "minWidth": "250px"},
-            {"if": {"column_id": "teacher_id"}, "minWidth": "120px"},
-            {"if": {"column_id": "room_id"}, "minWidth": "90px"},
-            {"if": {"column_id": "others"}, "minWidth": "200px"},
-        ],
-        **TABLE_STYLE,
-    )
+    rows = [{"assignment_id": a.assignment_id, "slot_id": a.slot_id, "course_id": a.course_id,
+             "teacher_id": a.teacher_id, "room_id": a.room_id} for a in bundle.assignments]
     edit_row = None if locked else dmc.Group([
-        button("行を追加", "plan-add"),
         dmc.TextInput(id="plan-change-reason", placeholder="直した理由(任意。次回以降のルール見直しに使います)",
                       size="sm", style={"flex": 1}),
         button("修正を保存して再チェック", "plan-save", primary=True),
     ], gap="xs", mt="sm")
-
-    views = dmc.Tabs([
-        dmc.TabsList([dmc.TabsTab("表で直す", value="table"), dmc.TabsTab("早見表の形で見る", value="quickref")]),
-        dmc.TabsPanel(html.Div([table, edit_row]), value="table", pt="sm"),
-        dmc.TabsPanel(quickref_view(bundle, flagged), value="quickref", pt="sm"),
-    ], value="table", id="plan-view", persistence=True, persistence_type="session")
+    views = html.Div([
+        dcc.Store(id="plan-rows", data=rows),
+        dcc.Store(id="plan-locked", data=locked),
+        html.Div(quickref_grid(rows, c, locked), id="qr-grid"),
+        edit_row,
+    ])
 
     if not bundle.assignments:  # 案がないうちは、件数や未充足の一覧は出さない
         return html.Div([check, buttons])
@@ -762,70 +718,259 @@ def plan_tab(bundle):
         dmc.Paper([dmc.Text("組めなかった理由", fw=600, size="sm", mb="xs"),
                    dmc.List([dmc.ListItem(dmc.Text(n, size="sm")) for n in rv.unplaced], size="sm")],
                   withBorder=True, radius="md", p="md", mb="sm") if rv.unplaced and bundle.assignments else None,
-        section("割り当て表", views,
-                hint="セルを選ぶと直せます。直したら「修正を保存して再チェック」を押してください(修正はこの画面だけで完結します)。"
-                     "午前はMyスクール・午後は通常の授業にしたいときは、その講師の午前の行の「体験授業」を Myスクール の授業に変えます。"
-                     "左にオレンジの線がある行は、必ず守るルールに違反しています。"
-                     "「早見表の形で見る」では、広報と共有する早見表と同じ並び(1日ごと、午前午後まとめ)で確かめられます。")
+        section("割り当て表(早見表)", views,
+                hint="出力する早見表と同じ形です。授業のマスを押すと、授業・講師・教室・時間帯を直したり消したりできます。"
+                     "空いているマスや右の講師名を押すと、その日に授業を足せます。"
+                     "午前はMyスクール・午後は通常の授業にしたいときは、マスの時間帯を「午前」にして授業を Myスクール に変え、"
+                     "午後のマスを足します。直したら「修正を保存して再チェック」を押してください。"
+                     "オレンジの枠のマスは、必ず守るルールに違反しています。"
+                     "")
         if bundle.assignments else alert("まだ案がありません。「割り当て案を作る」を押してください。", "info"),
     ])
 
 
-def quickref_view(bundle, flagged: set[str]):
-    """案を、早見表と同じ並び(1日ごと、授業名と「講師 教室」、※午前のみ・午後のみ)で見せる。読むだけ。"""
-    c = bundle.ctx
+EVENT_BG = "#A2ECD5"
+QR_CELL = {"border": "1px solid #999", "padding": "4px 6px", "textAlign": "center", "verticalAlign": "middle",
+           "fontSize": 12, "fontWeight": 700, "whiteSpace": "pre-line"}
+
+
+def rows_to_assignments(rows: list[dict]) -> list:
+    from scheduler.models import Assignment
+    return [Assignment(r["assignment_id"], r["slot_id"], r["course_id"], r["teacher_id"], r["room_id"])
+            for r in rows or []]
+
+
+def quickref_grid(rows: list[dict], c, locked: bool):
+    """割り当てを、出力する早見表(quickref.build_quickref)と同じ並びの表で見せる。授業のマスを押すと直せる。"""
+    assignments = rows_to_assignments(rows)
+    flagged = {aid for f in rules.check_must(assignments, c) for aid in f.assignment_ids}
     colors = quickref.genre_colors(c)
+    width, blocks = quickref.layout(assignments, c)
+    clickable = {} if locked else {"cursor": "pointer"}
+
+    def course_td(b, i, cell):
+        ident = {"type": "qr-cell", "day": b.day.isoformat(), "i": i}
+        if cell is None:
+            body = html.Div("＋" if not locked else "", id=ident, n_clicks=0,
+                            style={"minHeight": 52, "color": "#bbb", "lineHeight": "52px", **clickable})
+            return html.Td(body, rowSpan=2, style={**QR_CELL, "minWidth": 150})
+        body = html.Div([
+            html.Div(cell.name, style={"paddingBottom": 4, "borderBottom": "1px solid #999"}),
+            html.Div(cell.who, style={"paddingTop": 4}),
+        ], id=ident, n_clicks=0, style=clickable)
+        bad = cell.ids & flagged
+        return html.Td(body, rowSpan=2, style={
+            **QR_CELL, "minWidth": 150, "background": "#" + colors.get(cell.genre_id, quickref.NO_GENRE_COLOR),
+            "outline": "3px solid #fd7e14" if bad else None, "outlineOffset": -3})
+
+    head = html.Tr([
+        html.Th("イベント名", colSpan=3, style=QR_CELL),
+        html.Th("1日最大2つ　選べる体験授業", colSpan=width, style=QR_CELL),
+        html.Th("その日に空いている講師", style=QR_CELL),
+    ])
+    body = [head]
+    for b in blocks:
+        iso = b.day.isoformat()
+        free = html.Div([
+            html.Div(label, id={"type": "qr-free", "day": iso, "t": t}, n_clicks=0,
+                     style={"color": ACCENT if not locked else None, **clickable})
+            for t, label in b.free], style={"fontSize": 12, "fontWeight": 400})
+        top = [course_td(b, i, b.cells[i]) for i in range(width)]
+        bottom = [course_td(b, i, b.cells[i]) for i in range(width, width * quickref.PER_COLUMN)]
+        body += [
+            html.Tr([
+                html.Td(f"{b.day.month}/{b.day.day}", rowSpan=4, style={**QR_CELL, "fontSize": 16}),
+                html.Td(b.weekday, rowSpan=4, style={**QR_CELL, "fontSize": 16}),
+                html.Td(b.event, style={**QR_CELL, "background": EVENT_BG, "minWidth": 160}),
+                *top,
+                html.Td(free, rowSpan=4, style={**QR_CELL, "textAlign": "left", "verticalAlign": "top",
+                                                "minWidth": 140}),
+            ]),
+            html.Tr([html.Td(b.span, style={**QR_CELL, "background": EVENT_BG})]),
+            html.Tr([html.Td(quickref.TIME_TEXT.replace("　", " "), rowSpan=2,
+                             style={**QR_CELL, "background": EVENT_BG, "fontSize": 11, "fontWeight": 400}),
+                     *bottom]),
+            html.Tr([]),
+        ]
     legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
         dmc.Badge(g.name, radius="sm", variant="outline", color="gray",
                   style={"background": "#" + colors[g.genre_id], "color": "#333"})
-        for g in sorted(c.genres.values(), key=lambda g: g.name)], gap=6, mb="xs")
-    rows = [legend]
-    for day, courses in quickref.day_courses(bundle.assignments, c).items():
-        cards = [
-            dmc.Paper([
-                dmc.Text(name.replace("\n", " "), size="sm", fw=600),
-                dmc.Text(f"{c.genre_name(g) if g else '系統なし'} / {who}", size="xs", c="dimmed"),
-            ], withBorder=True, radius="sm", p="xs",
-                style={"background": "#" + colors.get(g, quickref.NO_GENRE_COLOR),
-                       "borderLeft": "4px solid #fd7e14" if ids & flagged else None, "minWidth": 180})
-            for name, who, _, ids, g in courses
-        ]
-        rows.append(dmc.Group([
-            dmc.Stack([dmc.Text(f"{day.month}/{day.day}({WEEKDAYS[day.weekday()]})", fw=700),
-                       dmc.Text(c.event_name(day) or "", size="xs", c="dimmed")], gap=0, w=150),
-            dmc.Group(cards, gap="xs", style={"flex": 1}),
-        ], align="flex-start", wrap="nowrap", py="sm", style={"borderBottom": f"1px solid {BORDER}"}))
-    return dmc.Stack(rows, gap=0) if len(rows) > 1 else dmc.Text("割り当てがありません。", size="sm", c="dimmed")
+        for g in sorted(c.genres.values(), key=lambda g: g.name)], gap=6, mt="xs")
+    outside = [r for r in rows if r["slot_id"] not in c.slots]
+    stale = alert("開催枠から外れた割り当てがあります(早見表には出ません):" + "、".join(
+        f"(開催枠なし){r['slot_id'][5:7].lstrip('0')}/{r['slot_id'][8:10].lstrip('0')} "
+        f"{PERIOD_LABEL.get(r['slot_id'][11:], r['slot_id'][11:])} {c.course_name(r['course_id'])}"
+        for r in outside) + "。保存すると残ります。開催枠を戻すか、案を作り直してください。", "warning") if outside else None
+    return html.Div([
+        stale,
+        html.Div(html.Table(body, style={"borderCollapse": "collapse"}), style={"overflowX": "auto"}),
+        legend,
+    ])
 
 
-@app.callback(*NOTICE, Input("plan-create", "n_clicks"), *MONTH_STATE, prevent_initial_call=True)
-@action
-def create_plan(_, year, month):
-    n = manager.create_plan(repo, month_key(year, month))
-    if n == 0:
-        return done("割り当てられる組み合わせがありませんでした。対応可能日・教室のソフト・使えない教室を"
-                    "確認してください。", "warning")
-    return done(f"{n}件の割り当て案を作りました。内容を確認し、必要なら直してから確定してください。")
+def qr_modal():
+    """早見表のマスを直す小さい画面。"""
+    return dmc.Modal(id="qr-modal", title="授業を直す", centered=True, radius="md", children=[
+        dcc.Store(id="qr-target"),
+        dmc.Stack([
+            dmc.Text(id="qr-day", fw=600, size="sm"),
+            dmc.SegmentedControl(id="qr-period", data=[], fullWidth=True),
+            dmc.Select(id="qr-teacher", label="講師", data=[], searchable=True, size="sm",
+                       comboboxProps={"withinPortal": True}),
+            dmc.Select(id="qr-course", label="体験授業", data=[], searchable=True, size="sm",
+                       comboboxProps={"withinPortal": True}),
+            dmc.Select(id="qr-room", label="教室", data=[], searchable=True, size="sm",
+                       comboboxProps={"withinPortal": True}),
+            dmc.Text(id="qr-error", c="orange", size="sm"),
+            dmc.Group([
+                dmc.Button("このマスを消す", id="qr-delete", variant="outline", color="red", size="sm"),
+                dmc.Button("やめる", id="qr-cancel", variant="default", size="sm"),
+                dmc.Button("反映する", id="qr-apply", size="sm"),
+            ], justify="flex-end", gap="xs", mt="sm"),
+            dmc.Text("反映したあと「修正を保存して再チェック」を押すと保存されます。", size="xs", c="dimmed"),
+        ], gap="xs"),
+    ])
 
 
-@app.callback(Output("plan-table", "data"), Output("dirty", "data", allow_duplicate=True),
-              Input("plan-add", "n_clicks"), State("plan-table", "data"), prevent_initial_call=True)
-def add_plan_row(n, data):
-    if not n:
+PERIOD_DATA = {"AM": "午前", "PM": "午後", "BOTH": "午前・午後"}
+
+
+def day_periods(c, day) -> list[str]:
+    return [p for p in ("AM", "PM") if slot_id_of(day, p) in c.slots]
+
+
+def period_data(c, day) -> list[dict]:
+    ps = day_periods(c, day)
+    keys = ps + (["BOTH"] if len(ps) == 2 else [])
+    return [{"label": PERIOD_DATA[k], "value": k} for k in keys]
+
+
+def teacher_data(c, day, rows, mine=(), current=None) -> list[dict]:
+    """その日に対応可能な講師(午前だけ・午後だけなら印を付ける)。空いている講師を先に、
+    ほかのマスに入っている講師は「(授業あり)」を付けて後ろに。今のマスの講師も入れる。"""
+    ps = day_periods(c, day)
+    busy = {r["teacher_id"] for r in rows or [] if r["assignment_id"] not in set(mine)
+            and r["slot_id"] in c.slots and c.slots[r["slot_id"]].day == day}
+    marks = {}
+    for t, sid in c.availability:
+        slot = c.slots.get(sid)
+        if slot and slot.day == day and t in c.teachers and c.teachers[t].active:
+            marks.setdefault(t, set()).add(slot.period)
+    out = []
+    for t in sorted(set(marks) | ({current} if current else set()), key=lambda t: (t in busy, c.teacher_name(t))):
+        got = marks.get(t, set())
+        mark = "" if len(got) == len(ps) else "(対応不可)" if not got else f"({PERIOD_LABEL[next(iter(got))]}のみ)"
+        out.append({"label": c.teacher_name(t) + mark + ("(授業あり)" if t in busy else ""), "value": t})
+    return out
+
+
+@app.callback(Output("qr-modal", "opened"), Output("qr-target", "data"), Output("qr-day", "children"),
+              Output("qr-period", "data"), Output("qr-period", "value"), Output("qr-teacher", "data"),
+              Output("qr-teacher", "value"), Output("qr-course", "value"), Output("qr-room", "value"),
+              Output("qr-delete", "display"), Output("qr-error", "children"),
+              Input({"type": "qr-cell", "day": ALL, "i": ALL}, "n_clicks"),
+              Input({"type": "qr-free", "day": ALL, "t": ALL}, "n_clicks"),
+              State("plan-rows", "data"), State("plan-locked", "data"), *MONTH_STATE, prevent_initial_call=True)
+def open_cell(_cells, _free, rows, locked, year, month):
+    trig = ctx.triggered_id
+    if not trig or locked or not (ctx.triggered and ctx.triggered[0]["value"]):
         raise PreventUpdate
-    return (data or []) + [{"assignment_id": "", "slot_id": None, "course_id": None, "teacher_id": None,
-                            "room_id": None, "event": "", "reason": ""}], True
+    c = repo.load(month_key(year, month)).ctx
+    day = date.fromisoformat(trig["day"])
+    label = f"{day.month}/{day.day}({WEEKDAYS[day.weekday()]}) {c.event_name(day) or ''}"
+    periods = period_data(c, day)
+    default_period = periods[-1]["value"] if periods else None
+    if trig["type"] == "qr-free":
+        return (True, {"day": trig["day"], "ids": []}, label, periods, default_period,
+                teacher_data(c, day, rows, (), trig["t"]), trig["t"], None, None, "none", "")
+    _, blocks = quickref.layout(rows_to_assignments(rows), c)
+    block = next((b for b in blocks if b.day == day), None)
+    cell = block.cells[trig["i"]] if block and trig["i"] < len(block.cells) else None
+    if cell is None:
+        return (True, {"day": trig["day"], "ids": []}, label, periods, default_period,
+                teacher_data(c, day, rows), None, None, None, "none", "")
+    period = "BOTH" if cell.periods == {"AM", "PM"} else next(iter(cell.periods))
+    return (True, {"day": trig["day"], "ids": sorted(cell.ids)}, label, periods, period,
+            teacher_data(c, day, rows, cell.ids, cell.teacher_id), cell.teacher_id, cell.course_id, cell.room_id, "block", "")
 
 
-@app.callback(*NOTICE, Input("plan-save", "n_clicks"), State("plan-table", "data"),
+@app.callback(Output("qr-course", "data"), Output("qr-room", "data"),
+              Input("qr-teacher", "value"), Input("qr-course", "value"), Input("qr-period", "value"),
+              State("qr-target", "data"), State("plan-rows", "data"), *MONTH_STATE, prevent_initial_call=True)
+def cell_options(teacher, course, period, target, rows, year, month):
+    """講師が担当できる授業、その時間帯に空いていてソフトのそろった教室だけを出す。"""
+    if not target:
+        raise PreventUpdate
+    c = repo.load(month_key(year, month)).ctx
+    day = date.fromisoformat(target["day"])
+    can = c.teacher_courses.get(teacher, set()) if teacher else set(c.courses)
+    courses = sorted({x for x in can if x in c.courses} | ({course} if course else set()), key=c.course_name)
+    course_data = [{"label": c.course_name(x).replace("\n", " "), "value": x} for x in courses]
+    periods = ["AM", "PM"] if period == "BOTH" else [period] if period else []
+    slots = [slot_id_of(day, p) for p in periods if slot_id_of(day, p) in c.slots]
+    mine = set(target.get("ids") or [])
+    taken = {(r["slot_id"], r["room_id"]) for r in rows or [] if r["assignment_id"] not in mine}
+    rank = {"main": 0, "backup": 1}
+    options = []
+    for r in c.rooms:
+        if any((s, r) in taken or (r, s) in c.room_blocks for s in slots):
+            continue
+        if course and rules.missing_software(c, r, course, day):
+            continue
+        pr = c.room_priority(course, r, day) if course else None
+        options.append(((rank.get(pr, 2), c.room_name(r)),
+                        {"label": c.room_name(r) + (f"({PRIORITY_LABEL[pr]})" if pr else ""), "value": r}))
+    return course_data, [o for _, o in sorted(options, key=lambda x: x[0])]
+
+
+@app.callback(Output("plan-rows", "data"), Output("qr-modal", "opened", allow_duplicate=True),
+              Output("qr-error", "children", allow_duplicate=True), Output("dirty", "data", allow_duplicate=True),
+              Input("qr-apply", "n_clicks"), Input("qr-delete", "n_clicks"), Input("qr-cancel", "n_clicks"),
+              State("qr-target", "data"), State("qr-period", "value"), State("qr-teacher", "value"),
+              State("qr-course", "value"), State("qr-room", "value"), State("plan-rows", "data"),
+              *MONTH_STATE, prevent_initial_call=True)
+def apply_cell(_apply, _delete, _cancel, target, period, teacher, course, room, rows, year, month):
+    trig = ctx.triggered_id
+    if not target or not (ctx.triggered and ctx.triggered[0]["value"]):
+        raise PreventUpdate
+    if trig == "qr-cancel":
+        return dash.no_update, False, "", dash.no_update
+    mine = set(target.get("ids") or [])
+    kept = [r for r in rows or [] if r["assignment_id"] not in mine]
+    if trig == "qr-delete":
+        return kept, False, "", True
+    if not (period and teacher and course and room):
+        return dash.no_update, True, "時間帯・講師・体験授業・教室をすべて選んでください。", dash.no_update
+    c = repo.load(month_key(year, month)).ctx
+    day = date.fromisoformat(target["day"])
+    old = {r["slot_id"]: r["assignment_id"] for r in rows or [] if r["assignment_id"] in mine}
+    new_rows = []
+    for p in (["AM", "PM"] if period == "BOTH" else [period]):
+        sid = slot_id_of(day, p)
+        if sid not in c.slots:
+            return dash.no_update, True, f"{PERIOD_LABEL[p]}は開催枠ではありません。", dash.no_update
+        if any(r["slot_id"] == sid and r["room_id"] == room for r in kept):
+            return dash.no_update, True, f"{PERIOD_LABEL[p]}の{c.room_name(room)}教室は、ほかの授業が使っています。", \
+                dash.no_update
+        if any(r["slot_id"] == sid and r["teacher_id"] == teacher for r in kept):
+            return dash.no_update, True, f"{c.teacher_name(teacher)}は{PERIOD_LABEL[p]}にほかの授業があります。", \
+                dash.no_update
+        new_rows.append({"assignment_id": old.get(sid) or f"new_{new_id()}", "slot_id": sid,
+                         "course_id": course, "teacher_id": teacher, "room_id": room})
+    return kept + new_rows, False, "", True
+
+
+@app.callback(Output("qr-grid", "children"), Input("plan-rows", "data"), State("plan-locked", "data"),
+              *MONTH_STATE, prevent_initial_call=True)
+def redraw_grid(rows, locked, year, month):
+    return quickref_grid(rows or [], repo.load(month_key(year, month)).ctx, bool(locked))
+
+
+@app.callback(*NOTICE, Input("plan-save", "n_clicks"), State("plan-rows", "data"),
               State("plan-change-reason", "value"), *MONTH_STATE, prevent_initial_call=True)
 @action
-def save_plan(_, data, reason, year, month):
-    rows = data or []
-    if any(not row.get(k) for row in rows for k in ("slot_id", "course_id", "teacher_id", "room_id")):
-        return alert("日付・授業・講師・教室が空の行があります。埋めるか、行を削除してから保存してください。",
-                     "danger"), dash.no_update
-    n = manager.save_edits(repo, month_key(year, month), rows, (reason or "").strip())
+def save_plan(_, rows, reason, year, month):
+    n = manager.save_edits(repo, month_key(year, month), rows or [], (reason or "").strip())
     return done(f"{n}件の修正を保存し、ルールを再チェックしました。" if n else "変更はありませんでした。")
 
 

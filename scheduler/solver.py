@@ -300,9 +300,9 @@ def _common_room(st: "_State", slots: list[str], course_id: str) -> str | None:
     return min(options, key=lambda r: room_key(ctx, course_id, r, day, st.versatility))
 
 
-def free_teachers(day, assignments: list[Assignment], ctx: Context) -> list[str]:
-    """その日に対応可能なのに、まだどの授業にも入っていない講師(名前順)。
-    午前だけ・午後だけ空いている講師には「(午前)」「(午後)」を付ける。表の右に書いて、先生が差し替えに使う。"""
+def free_teacher_ids(day, assignments: list[Assignment], ctx: Context) -> list[tuple[str, str]]:
+    """その日に対応可能なのに、まだどの授業にも入っていない講師の (ID, 表示名)(名前順)。
+    午前だけ・午後だけ空いている講師には「(午前)」「(午後)」を付ける。"""
     from .models import PERIOD_LABEL
 
     day_slots = {s.slot_id: s.period for s in ctx.slots.values() if s.day == day}
@@ -315,8 +315,13 @@ def free_teachers(day, assignments: list[Assignment], ctx: Context) -> list[str]
     for t in sorted(periods, key=ctx.teacher_name):
         mark = "" if len(periods[t]) == len(set(day_slots.values())) else \
             f"({PERIOD_LABEL[next(iter(periods[t]))]})"
-        out.append(ctx.teacher_name(t) + mark)
+        out.append((t, ctx.teacher_name(t) + mark))
     return out
+
+
+def free_teachers(day, assignments: list[Assignment], ctx: Context) -> list[str]:
+    """その日に空いている講師の表示名。表の右に書いて、先生が差し替えに使う。"""
+    return [label for _, label in free_teacher_ids(day, assignments, ctx)]
 
 
 def _improve_rooms(assignments: list[Assignment], ctx: Context) -> list[Assignment]:
