@@ -167,3 +167,10 @@ def test_plan_grid_matches_quickref_layout(app_module):
     flags = ["(授業あり)" in x["label"] for x in labels]
     assert flags == sorted(flags)  # 空いている講師が先
     assert all(("(授業あり)" in x["label"]) == (x["value"] in busy) for x in labels)
+
+
+def test_every_button_has_callback():
+    import app
+    deps = str(app.app.callback_map)
+    for bid in ("plan-create", "plan-save", "plan-confirm", "plan-unconfirm", "msg-create"):
+        assert f"'{bid}'" in deps or f'"{bid}"' in deps or bid in deps, bid

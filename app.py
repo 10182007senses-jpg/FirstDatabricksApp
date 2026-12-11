@@ -966,6 +966,16 @@ def redraw_grid(rows, locked, year, month):
     return quickref_grid(rows or [], repo.load(month_key(year, month)).ctx, bool(locked))
 
 
+@app.callback(*NOTICE, Input("plan-create", "n_clicks"), *MONTH_STATE, prevent_initial_call=True)
+@action
+def create_plan(_, year, month):
+    n = manager.create_plan(repo, month_key(year, month))
+    if n == 0:
+        return done("割り当てられる組み合わせがありませんでした。対応可能日・教室のソフト・使えない教室を"
+                    "確認してください。", "warning")
+    return done(f"{n}件の割り当て案を作りました。内容を確認し、必要なら直してから確定してください。")
+
+
 @app.callback(*NOTICE, Input("plan-save", "n_clicks"), State("plan-rows", "data"),
               State("plan-change-reason", "value"), *MONTH_STATE, prevent_initial_call=True)
 @action
