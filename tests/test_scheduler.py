@@ -601,3 +601,22 @@ def test_quickref_month_title_free_rooms_and_colors(repo):
     first_line = text.splitlines()[0]
     assert not any(f" {r}、" in first_line or first_line.endswith(" " + r) for r in used)
     assert quickref.GENRE_COLORS["IT"] == quickref.GENRE_COLORS["ロボット"]
+
+
+def test_creator_day_max(repo):
+    """クリエイターは、その日に優先する系統でなければ1日に上限まで。"""
+    ctx = repo.load(MONTH).ctx
+    creator = next((g for g, x in ctx.genres.items() if x.name == "クリエイター"), None)
+    if creator is None:
+        from scheduler.models import Genre
+        creator = "g_creator"
+        ctx.genres[creator] = Genre(creator, "クリエイター", False)
+    import dataclasses
+    ctx.courses = {k: dataclasses.replace(c, genre_id=creator) for k, c in ctx.courses.items()}
+    ctx.settings.creator_day_max = 1
+    ctx.day_focus = {}
+    plan = solver.generate(ctx)
+    per_day = {}
+    for a in plan:
+        per_day.setdefault(ctx.slots[a.slot_id].day, set()).add(a.course_id)
+    assert plan and all(len(v) <= 1 for v in per_day.values())

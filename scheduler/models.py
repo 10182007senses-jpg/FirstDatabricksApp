@@ -125,12 +125,14 @@ class Settings:
     stale_days: int = 180  # ソフト情報の確認日がこれより古ければ警告
     reserve_months: tuple[int, ...] = (3,)  # 空き教室を残す月
     reserve_rooms: int = 1  # 残す教室数
+    # 授業の数が多い系統(クリエイター)が偏らないよう、その日に優先する系統でなければ1日に入れる数の上限。0 = 上限なし
+    creator_day_max: int = 5
 
     # 依頼メールのひな形(空なら messages.py の標準の文面)。{月} {先生名} {差出人} {日程} を差し込む
     mail_subject: str = ""
     mail_body: str = ""
 
-    INT_FIELDS = ("stale_days", "reserve_rooms")
+    INT_FIELDS = ("stale_days", "reserve_rooms", "creator_day_max")
     STR_FIELDS = ("mail_subject", "mail_body")
 
 

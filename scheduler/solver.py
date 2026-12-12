@@ -159,6 +159,10 @@ class _State:
 SEPARATE_PREFIXES = ("Myスクール",)
 
 
+# 1日に入れる数の上限(設定 creator_day_max)を付ける系統。授業の数が多く、案が偏りやすい
+CAPPED_GENRES = ("クリエイター",)
+
+
 def is_regular_course(name: str) -> bool:
     return not "".join(name.split()).startswith(SEPARATE_PREFIXES)
 
@@ -202,6 +206,7 @@ def generate(ctx: Context) -> list[Assignment]:
                 if c in ctx.courses:
                     teachers_of[c].append(t)
     missed: dict[str, int] = defaultdict(int)  # 授業 -> 続けて入れられなかった開催日の数
+    capped = {g for g, x in ctx.genres.items() if x.name in CAPPED_GENRES}
 
     for day in days:
         day_slots = [s.slot_id for s in ctx.sorted_slots() if s.day == day]
@@ -216,6 +221,10 @@ def generate(ctx: Context) -> list[Assignment]:
             slots = [s for s in teacher_slots(t) if len(st.rooms[s]) < cap[s] and not ctx.conflicts(c, st.courses[s])]
             if not slots or t in used_teachers or c in placed_today:
                 return False
+            g = ctx.genre_of(c)
+            if g in capped and g not in focus and ctx.settings.creator_day_max and \
+                    sum(ctx.genre_of(x) == g for x in placed_today) >= ctx.settings.creator_day_max:
+                return False  # 優先する系統でなければ、クリエイターは1日に上限まで
             room = _common_room(st, slots, c)
             if room is None:
                 # 両方の枠で同じ教室が取れなければ、片方の枠だけでも入れる
