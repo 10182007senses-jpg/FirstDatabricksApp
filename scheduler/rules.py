@@ -175,6 +175,17 @@ def check_must(assignments: list[Assignment], ctx: Context) -> list[Finding]:
                 "R3", MUST,
                 f"{ctx.slots[slot_id].label}:{ctx.room_name(room_id)}教室に{len(items)}つの授業が重なっています",
                 tuple(a.assignment_id for a in items)))
+    by_slot: dict[str, list[Assignment]] = defaultdict(list)
+    for (slot_id, _), items in by_room.items():
+        by_slot[slot_id] += items
+    for slot_id, items in by_slot.items():
+        for i, a in enumerate(items):
+            for b in items[i + 1:]:
+                if frozenset((a.course_id, b.course_id)) in ctx.course_conflicts and a.course_id != b.course_id:
+                    findings.append(Finding(
+                        "同時", MUST, f"{ctx.slots[slot_id].label}:「{ctx.course_name(a.course_id)}」と"
+                        f"「{ctx.course_name(b.course_id)}」は同じ時間に入れられません",
+                        (a.assignment_id, b.assignment_id)))
     for (slot_id, teacher_id), items in by_teacher.items():
         if len(items) > 1:
             findings.append(Finding(

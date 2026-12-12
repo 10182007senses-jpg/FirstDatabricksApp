@@ -28,6 +28,9 @@ def format_day(day: date) -> str:
     return f"{day.month}月{day.day}日({WEEKDAYS[day.weekday()]})"
 
 
+# 優先する系統の「全て」
+ALL_GENRES = "*"
+
 @dataclass(frozen=True)
 class Teacher:
     teacher_id: str
@@ -144,17 +147,21 @@ class Context:
     software: dict[str, str] = field(default_factory=dict)  # id -> 名前
     course_software: dict[str, set[str]] = field(default_factory=dict)
     rooms: dict[str, str] = field(default_factory=dict)  # id -> 名前(使える教室だけ)
+    dedicated_rooms: set[str] = field(default_factory=set)  # 優先・予備に書かれた授業だけに使う教室
     course_rooms: dict[str, dict[str, str]] = field(default_factory=dict)  # 授業 -> {教室: main/backup}
     course_room_order: dict[tuple[str, str], int] = field(default_factory=dict)  # (授業, 教室) -> 書かれた順
     room_alternatives: list[RoomAlternative] = field(default_factory=list)
     events: dict[date, str] = field(default_factory=dict)  # 開催日 -> イベント名
-    day_focus: dict[date, str] = field(default_factory=dict)  # 開催日 -> 優先して入れたい系統
+    # 開催日 -> 優先して入れたい系統。複数の系統はカンマ区切り(例: IT・ロボット)。ALL_GENRES は「全て」(偏りなく)
+    day_focus: dict[date, str] = field(default_factory=dict)
     # 優先度の表(調整共有シート「優先度」)。(系統, 授業) -> その系統での順位(1 が最優先)。
     # 1つの授業が複数の系統に載ることがある(例: CG制作類はゲームとクリエイターの両方)
     genre_rank: dict[tuple[str, str], int] = field(default_factory=dict)
     teacher_rank: dict[tuple[str, str], int] = field(default_factory=dict)  # (授業, 講師) -> 優先順位
     # 重点授業(優先度の表の黄色いマス)。2週続けて空けない授業 -> 入れられないときの代わりの授業(なければ None)
     key_courses: dict[str, str | None] = field(default_factory=dict)
+    # 同じ時間(同じ枠)に入れない授業の組
+    course_conflicts: set[frozenset] = field(default_factory=set)
     # 対象月より前に開いた日(早見表の実績と前月の確定分)。授業 -> 日付
     course_days: dict[str, set] = field(default_factory=dict)
     room_software: list[RoomSoftware] = field(default_factory=list)
@@ -176,6 +183,10 @@ class Context:
         share = self.history_pairs.get((teacher_id, course_id), 0) / n if n else 0.0
         top = max(self.history_courses.values(), default=0)
         return share + (0.5 * self.history_courses.get(course_id, 0) / top if top else 0.0)
+
+    def conflicts(self, course_id: str, other_ids) -> bool:
+        """その授業が、other_ids のどれかと同じ時間に入れられない組か。"""
+        return any(frozenset((course_id, o)) in self.course_conflicts for o in other_ids)
 
     def sorted_slots(self) -> list[Slot]:
         return sorted(self.slots.values(), key=lambda s: (s.day, s.period))
@@ -224,10 +235,22 @@ class Context:
         """その系統での授業の順位。表に載っていなければ最下位(UNLISTED)。"""
         return self.genre_rank.get((genre_id, course_id), UNLISTED)
 
-    def course_order(self, course_id: str, genre_id: str | None = None) -> tuple:
-        """授業の並べ替え用。genre_id を渡せばその系統での順位、なければ載っている系統のうち一番よい順位。
+    def focus_genres(self, day: date) -> set[str]:
+        """その日に優先して入れたい系統の集合。「全て」や未設定なら空(どの系統も同じ扱い)。"""
+        value = self.day_focus.get(day) or ""
+        if value == ALL_GENRES:
+            return set()
+        return {g for g in value.split(",") if g}
+
+    def course_order(self, course_id: str, genre_id=None) -> tuple:
+        """授業の並べ替え用。genre_id(1つまたは集合)を渡せばその系統での順位、なければ載っている系統のうち一番よい順位。
         同じ順位なら、過去によく開いた授業を先に。"""
-        genres = [genre_id] if genre_id is not None else list(self.course_genres(course_id))
+        if genre_id is None:
+            genres = list(self.course_genres(course_id))
+        elif isinstance(genre_id, str):
+            genres = [genre_id]
+        else:
+            genres = list(genre_id)
         rank = min((self.rank_in(course_id, g) for g in genres), default=UNLISTED)
         return (rank, -self.history_courses.get(course_id, 0), self.course_name(course_id))
 

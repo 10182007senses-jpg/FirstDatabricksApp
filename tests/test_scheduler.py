@@ -475,6 +475,7 @@ def test_fills_all_rooms_and_moves_rooms_to_fit(repo):
     slot = next(iter(ctx.slots))
     r1, r2, *others = list(ctx.rooms)
     ctx.course_software = {"c_vfx": {"only_r1"}}
+    ctx.course_rooms = {}  # 優先・予備の教室を書いていない授業(どの教室でも使える)
     ctx.room_software = [RoomSoftware(r1, "only_r1", None, None, None)]
     st.add(slot, "t_x", "c_cg", r1)
     for r in others:
@@ -492,6 +493,38 @@ def test_annex_rooms_only_as_alternative(repo):
     ctx.room_alternatives = [RoomAlternative("nothing", room, None, "")]
     plan = solver.generate(ctx)
     assert all(a.room_id != room for a in plan)
+
+
+def test_listed_and_dedicated_rooms(repo):
+    """優先・予備の教室が書かれた授業はその教室だけ。専用の教室(lab1 など)は書かれた授業だけ。第三校舎は自動では使わない。"""
+    from scheduler.models import MAIN
+    ctx = repo.load(MONTH).ctx
+    slot = next(iter(ctx.slots))
+    day = ctx.slots[slot].day
+    r1, r2, *_ = list(ctx.rooms)
+    ctx.course_software = {}
+    ctx.course_rooms = {"c_a": {r1: MAIN}}
+    assert solver.room_ok(ctx, r1, "c_a", day, set()) and not solver.room_ok(ctx, r2, "c_a", day, set())
+    ctx.dedicated_rooms = {r1}
+    assert not solver.room_ok(ctx, r1, "c_free", day, set()) and solver.room_ok(ctx, r2, "c_free", day, set())
+    assert not solver.room_ok(ctx, r2, "c_free", day, {r2})
+
+
+def test_course_conflict_not_same_slot(repo):
+    """同時に入れない授業の組は、同じ枠に入れない。保存時の確認でも見つける。"""
+    ctx = repo.load(MONTH).ctx
+    plan = solver.generate(ctx)
+    by_slot = {}
+    for a in plan:
+        by_slot.setdefault(a.slot_id, []).append(a)
+    slot, items = next((s, i) for s, i in by_slot.items() if len({a.course_id for a in i}) >= 2)
+    a, b = items[0], next(x for x in items if x.course_id != items[0].course_id)
+    ctx.course_conflicts = {frozenset((a.course_id, b.course_id))}
+    assert any(f.rule == "同時" for f in rules.check_must(plan, ctx))
+    plan2 = solver.generate(ctx)
+    for s in {x.slot_id for x in plan2}:
+        cs = {x.course_id for x in plan2 if x.slot_id == s}
+        assert not {a.course_id, b.course_id} <= cs
 
 
 def test_import_key_courses_from_yellow_cells(repo):

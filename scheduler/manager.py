@@ -343,6 +343,16 @@ def apply_genre_guesses(repo: Repo) -> tuple[int, list[str]]:
     return changed, unknown
 
 
+# 同じ時間に入れない授業の組の初期値(広報の先生のヒアリング)。マスター画面で直せる
+DEFAULT_CONFLICTS = [("デジタルアニメ制作体験", "デジタルイラスト体験")]
+
+
+def default_conflicts(courses: list[dict]) -> list[dict]:
+    by_name = {"".join(str(r["name"]).split()): r["course_id"] for r in courses}
+    return [{"course_id": by_name[a], "other_course_id": by_name[b]}
+            for a, b in DEFAULT_CONFLICTS if a in by_name and b in by_name]
+
+
 def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list],
                    priority_rows: list[list] | None = None) -> tuple[dict[str, int], list[str]]:
     existing = {t: repo.read(t) for t in ("course", "teacher", "genre")}
@@ -350,6 +360,11 @@ def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list],
     for table, rows in result.tables.items():
         repo.replace(table, rows)
     counts, notes = {t: len(r) for t, r in result.tables.items()}, result.notes
+    if not repo.read("course_conflict"):
+        rows = default_conflicts(result.tables.get("course", []))
+        if rows:
+            repo.insert("course_conflict", rows)
+            counts["course_conflict"] = len(rows)
     if priority_rows is not None:
         courses = {r["course_id"]: r["name"] for r in result.tables["course"]
                    if solver.is_regular_course(r["name"])}

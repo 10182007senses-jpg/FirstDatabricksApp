@@ -22,7 +22,7 @@ from .solver import new_id
 MASTER_TABLES = (
     "teacher", "genre", "genre_substitute", "course", "teacher_course",
     "software", "course_software", "room", "room_software", "course_room", "room_alternative",
-    "course_priority", "teacher_priority", "key_course",
+    "course_priority", "teacher_priority", "key_course", "course_conflict",
 )
 STATUS_LABEL = {"preparing": "準備中", "draft": "案", "confirmed": "確定", "contacted": "連絡済"}
 
@@ -278,6 +278,9 @@ class Repo:
         for r in self.read("teacher_priority"):
             if r["rank"] is not None:
                 ctx.teacher_rank[(r["course_id"], r["teacher_id"])] = int(r["rank"])
+        for r in self.read("course_conflict"):
+            if r["course_id"] and r["other_course_id"] and r["course_id"] != r["other_course_id"]:
+                ctx.course_conflicts.add(frozenset((r["course_id"], r["other_course_id"])))
         for r in self.read("key_course"):
             ctx.key_courses[r["course_id"]] = r.get("substitute_course_id") or None
         for r in self.read("software"):
@@ -287,6 +290,8 @@ class Repo:
         for r in self.read("room"):
             if r["usable"] is not False:  # 教室シートで「使用しない」の教室は割り当てに使わない
                 ctx.rooms[r["room_id"]] = r["name"]
+                if r.get("only_listed"):
+                    ctx.dedicated_rooms.add(r["room_id"])
         for r in self.read("course_room"):
             ctx.course_rooms.setdefault(r["course_id"], {})[r["room_id"]] = r["priority"] or "main"
             if r.get("sort_order") is not None:

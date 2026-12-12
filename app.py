@@ -21,7 +21,7 @@ import dash_mantine_components as dmc
 from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import llm, manager, messages, quickref, rules, sample_data, sheet_import, solver
+from scheduler import llm, manager, messages, models, quickref, rules, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
 from scheduler.solver import new_id
@@ -406,11 +406,38 @@ def prep_tab(bundle):
     return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle)])
 
 
+# 「優先する系統」でまとめて選ぶ系統(広報の先生の要望: IT とロボットは同じジャンルとして扱う)
+FOCUS_GROUPS = [("IT・ロボット", ("IT", "ロボット"))]
+
+
+def focus_options(c):
+    """優先する系統の選択肢と、保存値 -> 選択肢の値 の変換。
+    「全て」(偏りなく)、まとめた系統(IT・ロボット)、ほかの系統の順。"""
+    by_name = {g.name: g.genre_id for g in c.genres.values()}
+    options = [{"label": "全て", "value": models.ALL_GENRES}]
+    grouped: dict[str, str] = {}
+    for label, names in FOCUS_GROUPS:
+        ids = [by_name[n] for n in names if n in by_name]
+        if len(ids) > 1:
+            value = ",".join(ids)
+            options.append({"label": label, "value": value})
+            grouped.update({i: value for i in ids})
+    options += [{"label": g.name, "value": g.genre_id}
+                for g in sorted(c.genres.values(), key=lambda g: g.name) if g.genre_id not in grouped]
+
+    def value_of(saved):
+        if not saved:
+            return None
+        parts = saved.split(",")
+        return grouped.get(parts[0], saved) if all(p in grouped for p in parts) else saved
+    return options, value_of
+
+
 def slot_card(bundle):
     c = bundle.ctx
     year, month = int(bundle.month[:4]), int(bundle.month[5:7])
     picked = set(c.slots)
-    genre_options = [{"label": g.name, "value": g.genre_id} for g in sorted(c.genres.values(), key=lambda g: g.name)]
+    genre_options, focus_value = focus_options(c)
     head = dmc.TableThead(dmc.TableTr([dmc.TableTh(w, style={"textAlign": "center"}) for w in WEEKDAYS]))
     rows = []
     for week in calendar.Calendar(firstweekday=0).monthdatescalendar(year, month):
@@ -433,7 +460,7 @@ def slot_card(bundle):
                              checked=slot_id_of(d, "PM") in picked),
                 dmc.TextInput(id={"type": "event", "day": d.isoformat()}, value=c.event_name(d),
                               placeholder="イベント名", size="xs", **{"aria-label": f"{d.month}/{d.day}のイベント名"}),
-                dmc.Select(id={"type": "focus", "day": d.isoformat()}, data=genre_options, value=c.day_focus.get(d),
+                dmc.Select(id={"type": "focus", "day": d.isoformat()}, data=genre_options, value=focus_value(c.day_focus.get(d)),
                            placeholder="優先する系統", size="xs", clearable=True,
                            **{"aria-label": f"{d.month}/{d.day}に優先して入れたい系統"}),
             ], gap=4), style={"verticalAlign": "top"}))
@@ -1103,6 +1130,9 @@ MASTERS = [
     ("key_course", "重点授業", "優先度の表の黄色いマスの授業。2週続けて空けないように、前に開いてから1週間たつと先に入れます"
      "(ルール一覧 No.5)。入れられないときは「代わりの授業」を入れます(例:デジタルイラスト → キャラクターデザイン)。",
      [("course_id", "重点授業", "ref:course", True), ("substitute_course_id", "代わりの授業", "optref:course", True)]),
+    ("course_conflict", "同時に入れない授業", "同じ時間(同じ枠)に入れない授業の組(例:デジタルアニメとデジタルイラスト)。"
+     "案を作るときに避け、保存のときにも確かめます。",
+     [("course_id", "体験授業", "ref:course", True), ("other_course_id", "同時に入れない授業", "ref:course", True)]),
     ("teacher_priority", "講師の優先順位", "同じ授業なら上の行の講師ほど優先(1 がいちばん)。体験授業一覧の行の順から取り込みます。",
      [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
       ("rank", "優先順位", "int", True)]),
@@ -1113,9 +1143,11 @@ MASTERS = [
     ("course_room", "授業×教室", "体験授業一覧の「優先して入れる教室」「予備教室」。優先→予備の順、同じ区分なら順番の小さい教室から使います。",
      [("course_id", "体験授業", "ref:course", True), ("room_id", "教室", "ref:room", True),
       ("priority", "区分", "priority", True), ("sort_order", "順番", "int", True)]),
-    ("room", "教室", "教室シートから取り込みます。「使う」が「いいえ」の教室は割り当てに使いません。"
+    ("room", "教室", "教室シートから取り込みます。「使う」が「いいえ」の教室は割り当てに使いません(いつも使えない教室)。"
+     "「書かれた授業だけ」が「はい」の教室は、体験授業一覧で優先・予備に書いた授業だけに使います(lab1・502・503 など)。"
      "第一校舎の使える教室が埋まるまで授業を入れます。",
-     [("name", "教室名", "text", True), ("usable", "使う", "bool", True)]),
+     [("name", "教室名", "text", True), ("usable", "使う", "bool", True),
+      ("only_listed", "書かれた授業だけ", "bool", True)]),
     ("room_alternative", "代わりの教室", "工事中などに、元の教室の授業を入れてよい教室と期限(R11。ルール一覧 No.4)。"
      "ここに書いた教室(第三校舎など)は、代わりとしてだけ使います。日付は 2027-02-28 の形で入れます。",
      [("room_id", "元の教室", "ref:room", True), ("alt_room_id", "代わりの教室", "ref:room", True),

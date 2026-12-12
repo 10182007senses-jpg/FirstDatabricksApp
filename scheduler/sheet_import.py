@@ -110,6 +110,11 @@ class MasterImport:
     notes: list[str] = field(default_factory=list)
 
 
+# 優先・予備に書かれた授業だけに使う教室の初期値(広報の先生のヒアリング: 502・503 は esports 用)。
+# 教室シートで「〇〇のみ使用」と書かれた教室(lab1)も同じ扱い。マスター画面の「教室」で直せる
+DEDICATED_ROOMS = {"502", "503"}
+
+
 def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
                        existing: dict[str, list[dict]] | None = None) -> MasterImport:
     """調整共有シートの「体験授業一覧」「教室」の行から、マスターの行を作る。
@@ -131,7 +136,8 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
         spec = norm(cell(row, 2))
         usable = spec != "使用しない"
         rid = stable_id("r", name)
-        rooms.append({"room_id": rid, "name": name, "usable": usable})
+        rooms.append({"room_id": rid, "name": name, "usable": usable,
+                      "only_listed": spec.endswith("のみ使用") or name in DEDICATED_ROOMS})
         if not usable or spec.endswith("のみ使用"):
             continue  # 「機械工作のみ使用」のように、ソフトではなく用途が書かれている
         for soft in split_list(spec):

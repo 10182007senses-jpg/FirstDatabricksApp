@@ -37,9 +37,12 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     "teacher_priority": [("course_id", "STRING"), ("teacher_id", "STRING"), ("rank", "INT")],
     # 重点授業: 優先度の表の黄色いマス。2週続けて空けない(ルール一覧 No.5)。入れられないときは代わりの授業
     "key_course": [("course_id", "STRING"), ("substitute_course_id", "STRING")],
+    # 同じ時間に入れない授業の組(例: デジタルアニメとデジタルイラストは同じ教室・同じ層の生徒を取り合う)
+    "course_conflict": [("course_id", "STRING"), ("other_course_id", "STRING")],
     "software": [("software_id", "STRING"), ("name", "STRING")],
     "course_software": [("course_id", "STRING"), ("software_id", "STRING")],
-    "room": [("room_id", "STRING"), ("name", "STRING"), ("usable", "BOOLEAN")],
+    # only_listed: 体験授業一覧で優先・予備に書かれた授業だけに使う教室(lab1 は機械工作だけ、502・503 は esports など)
+    "room": [("room_id", "STRING"), ("name", "STRING"), ("usable", "BOOLEAN"), ("only_listed", "BOOLEAN")],
     # priority: main / backup。sort_order: 体験授業一覧に書かれた順(優先教室が複数あるとき、先に書かれた教室から使う)
     "course_room": [("course_id", "STRING"), ("room_id", "STRING"), ("priority", "STRING"), ("sort_order", "INT")],
     "room_alternative": [

@@ -27,10 +27,17 @@ def annex_rooms(ctx: Context) -> set[str]:
 
 
 def room_ok(ctx: Context, room_id: str, course_id: str, day, annex: set[str]) -> bool:
-    """その授業をその教室で開けるか(ソフトがそろっていて、第一校舎以外なら代わりの教室として決められている)。"""
-    if rules.missing_software(ctx, room_id, course_id, day):
+    """案を作るときに、その授業をその教室へ入れてよいか(ソフトがそろっていて、第一校舎の教室)。
+    第三校舎などの第一校舎以外の教室は自動では使わない。第一校舎が新入生オリエンテーションなどで
+    埋まったときに、先生が早見表で手で移す(広報の先生の回答)。"""
+    if room_id in annex:
         return False
-    return room_id not in annex or ctx.room_priority(course_id, room_id, day) is not None
+    if ctx.course_rooms.get(course_id) or room_id in ctx.dedicated_rooms:
+        # 体験授業一覧に優先・予備の教室が書かれた授業は、その教室だけ(ルール一覧 No.1)。
+        # 専用の教室(lab1・502・503 など)は、そこを優先・予備に書いた授業だけ
+        if ctx.room_priority(course_id, room_id, day) is None:
+            return False
+    return not rules.missing_software(ctx, room_id, course_id, day)
 
 
 def room_key(ctx: Context, course_id: str, room_id: str, day, versatility: dict) -> tuple:
@@ -198,7 +205,7 @@ def generate(ctx: Context) -> list[Assignment]:
 
     for day in days:
         day_slots = [s.slot_id for s in ctx.sorted_slots() if s.day == day]
-        focus = ctx.day_focus.get(day)
+        focus = ctx.focus_genres(day)
         used_teachers: set[str] = set()
         placed_today: set[str] = set()
 
@@ -206,7 +213,7 @@ def generate(ctx: Context) -> list[Assignment]:
             return [s for s in day_slots if (t, s) in ctx.availability]
 
         def try_place(t: str, c: str) -> bool:
-            slots = [s for s in teacher_slots(t) if len(st.rooms[s]) < cap[s]]
+            slots = [s for s in teacher_slots(t) if len(st.rooms[s]) < cap[s] and not ctx.conflicts(c, st.courses[s])]
             if not slots or t in used_teachers or c in placed_today:
                 return False
             room = _common_room(st, slots, c)
@@ -234,8 +241,9 @@ def generate(ctx: Context) -> list[Assignment]:
 
         def course_key(c: str) -> tuple:
             # その日に優先する系統の授業を先に(その系統での順位で)。ほかは全系統を通した順位で
-            if focus and focus in ctx.course_genres(c):
-                return (0,) + ctx.course_order(c, focus)
+            mine = focus & ctx.course_genres(c)
+            if mine:
+                return (0,) + ctx.course_order(c, mine)
             return (1,) + ctx.course_order(c)
 
         def place_course(c: str) -> bool:
@@ -264,7 +272,7 @@ def generate(ctx: Context) -> list[Assignment]:
         carried = [c for c in regular if missed[c] > 0]
         genres: list = []
         for c in sorted(carried, key=course_key):  # 系統の順: 優先する系統 → 順位の高い授業がある系統
-            for g in sorted(ctx.course_genres(c), key=lambda g: (g != focus, ctx.rank_in(c, g))):
+            for g in sorted(ctx.course_genres(c), key=lambda g: (g not in focus, ctx.rank_in(c, g))):
                 if g not in genres:
                     genres.append(g)
         for g in genres:

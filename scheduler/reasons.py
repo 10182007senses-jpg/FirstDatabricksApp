@@ -34,10 +34,10 @@ def build_facts(a: Assignment, assignments: list[Assignment], ctx: Context) -> l
     # 先生の手順(優先度の表)
     if len({ctx.slots[s].day for s in offered}) == 1:
         facts.append("月に1日しか空いていない講師のため、この日に優先して入れた")
-    focus = ctx.day_focus.get(slot.day)
-    if focus and focus in ctx.course_genres(a.course_id):
-        rank = ctx.rank_in(a.course_id, focus)
-        facts.append(f"この日に優先して入れたい系統({ctx.genre_name(focus)})"
+    mine = ctx.focus_genres(slot.day) & ctx.course_genres(a.course_id)
+    if mine:
+        rank = min(ctx.rank_in(a.course_id, g) for g in mine)
+        facts.append(f"この日に優先して入れたい系統({'・'.join(sorted(ctx.genre_name(g) for g in mine))})"
                      + (f"の{rank}位" if rank != UNLISTED else ""))
     else:
         ranks = sorted((ctx.rank_in(a.course_id, g), ctx.genre_name(g)) for g in ctx.course_genres(a.course_id)
