@@ -1055,8 +1055,7 @@ def msg_tab(bundle):
     if bundle.status not in ("confirmed", "contacted"):
         return alert("連絡文は、「② 割り当て案」で割り当てを確定してから作ります。", "info")
     controls = dmc.Group([
-        dmc.TextInput(id="msg-sender", placeholder="差出人の名前(例:鈴木)", size="sm", w=220),
-        dmc.Checkbox(id="msg-ai", label="あいさつ文をAIで整える", checked=False, disabled=not llm_client.available),
+        dmc.TextInput(id="msg-sender", placeholder="差出人の名前(例:竹内)", size="sm", w=220),
         button("連絡文の下書きを作る", "msg-create", primary=True),
         button("送信が済んだら「連絡済」にする", "msg-sent",
                disabled=not bundle.messages or bundle.status == "contacted"),
@@ -1067,14 +1066,15 @@ def msg_tab(bundle):
     problems = messages.verify_messages(bundle.messages, bundle.assignments, c)
     check = alert("確定した割り当てと連絡文の照合:食い違い 0件", "success") if not problems else \
         alert("確定した割り当てと連絡文に食い違いがあります。下書きを作り直してください。", "danger", problems)
-    order = {"notice": 0, "thanks": 1, "hp": 2}
+    order = {"notice": 0, "addition": 1, "unplaced": 2, "declined": 3}
     items = []
-    for i, m in enumerate(sorted(bundle.messages, key=lambda m: (order[m.kind], c.teacher_name(m.teacher_id or "")))):
+    for i, m in enumerate(sorted(bundle.messages, key=lambda m: (order.get(m.kind, 9), c.teacher_name(m.teacher_id or "")))):
         to = "HP業者" if m.kind == "hp" else c.teacher_name(m.teacher_id)
         items.append(dmc.AccordionItem([
             dmc.AccordionControl(dmc.Group([
                 dmc.Text(f"{to} 宛て", fw=500, size="sm"),
-                dmc.Badge(messages.KIND_LABEL[m.kind], variant="light", color="gray", radius="sm"),
+                dmc.Badge(messages.KIND_LABEL.get(m.kind, m.kind), variant="light", color="gray", radius="sm"),
+                dmc.Badge("送信済み", variant="light", color="green", radius="sm") if m.status == "sent" else None,
             ], gap="sm")),
             dmc.AccordionPanel([
                 dmc.Group([dmc.Text("件名", size="xs", c="dimmed"), dmc.Text(m.subject, id=f"msg-subject-{i}", size="sm"),
@@ -1096,12 +1096,11 @@ def msg_tab(bundle):
     ])
 
 
-@app.callback(*NOTICE, Input("msg-create", "n_clicks"), State("msg-sender", "value"), State("msg-ai", "checked"),
+@app.callback(*NOTICE, Input("msg-create", "n_clicks"), State("msg-sender", "value"),
               *MONTH_STATE, prevent_initial_call=True)
 @action
-def create_messages(_, sender, use_ai, year, month):
-    problems = manager.create_messages(repo, month_key(year, month), (sender or "").strip(),
-                                       llm_client if use_ai else None)
+def create_messages(_, sender, year, month):
+    problems = manager.create_messages(repo, month_key(year, month), (sender or "").strip())
     if problems:
         return done("下書きを作りましたが、割り当てとの食い違いがあります。", "danger", problems)
     return done("連絡文の下書きを作りました。日付・授業・教室は確定した割り当てから差し込んでいます。")

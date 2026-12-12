@@ -39,11 +39,13 @@ def review(assignments: list[Assignment], ctx: Context) -> Review:
 # ---------------------------------------------------------------- F4 / F6: 案を作る
 
 def create_plan(repo: Repo, month: str) -> int:
-    ctx = repo.load(month).ctx
+    bundle = repo.load(month)
+    ctx = bundle.ctx
     plan = solver.generate(ctx)
     reasons.fill_reasons(plan, ctx)
     repo.save_assignments(month, plan)
-    repo.save_messages(month, [])
+    # 送信済みの連絡文は残す(直したあとで「追加依頼」を作るため)。下書きだけ消す
+    repo.save_messages(month, [m for m in bundle.messages if m.status == "sent"])
     repo.set_status(month, "draft")
     return len(plan)
 
@@ -123,7 +125,7 @@ def unconfirm(repo: Repo, month: str) -> None:
     bundle = repo.load(month)
     plan = [Assignment(**{**vars(a), "status": "draft"}) for a in bundle.assignments]
     repo.save_assignments(month, plan)
-    repo.save_messages(month, [])
+    repo.save_messages(month, [m for m in bundle.messages if m.status == "sent"])
     repo.set_status(month, "draft")
 
 
@@ -134,7 +136,7 @@ def create_messages(repo: Repo, month: str, sender: str = "", client: llm.LLMCli
     bundle = repo.load(month)
     if bundle.status not in ("confirmed", "contacted"):
         raise ValueError("連絡文は、割り当てを確定してから作ります")
-    drafts = messages.build_messages(bundle.assignments, bundle.ctx, sender, client)
+    drafts = messages.build_messages(bundle.assignments, bundle.ctx, sender, client, sent=bundle.messages)
     problems = messages.verify_messages(drafts, bundle.assignments, bundle.ctx)
     repo.save_messages(month, drafts)
     return problems
@@ -255,15 +257,9 @@ def import_availability(repo: Repo, month: str, records: list[dict], replace: bo
     other_month: set[str] = set()
     bad = 0
 
-    for rec in records:
-        day = rec["day"] if isinstance(rec["day"], date) else _parse_day(rec["day"], month)
-        periods = _parse_period(rec["period"])
-        if day is None or not periods:
-            bad += 1
-            continue
-        if not (first <= day <= last):
-            other_month.add(f"{day.year}-{day.month:02d}")
-            continue
+    respondents: set[str] = set() if replace else set(ctx.respondents)
+
+    def find_teacher(rec) -> str | None:
         email = str(rec.get("email") or "").strip().lower()
         teacher_id = by_email.get(email) if email else None
         if teacher_id is None:
@@ -272,7 +268,26 @@ def import_availability(repo: Repo, month: str, records: list[dict], replace: bo
                 learned[teacher_id] = email
         if teacher_id is None:
             unknown.add(str(rec["name"]))
+        return teacher_id
+
+    for rec in records:
+        if rec.get("respondent"):  # フォームに回答した講師(対応可の日がなくても)
+            teacher_id = find_teacher(rec)
+            if teacher_id:
+                respondents.add(teacher_id)
             continue
+        day = rec["day"] if isinstance(rec["day"], date) else _parse_day(rec["day"], month)
+        periods = _parse_period(rec["period"])
+        if day is None or not periods:
+            bad += 1
+            continue
+        if not (first <= day <= last):
+            other_month.add(f"{day.year}-{day.month:02d}")
+            continue
+        teacher_id = find_teacher(rec)
+        if teacher_id is None:
+            continue
+        respondents.add(teacher_id)
         for period in periods:
             slot_id = slot_id_of(day, period)
             if slot_id in ctx.slots:
@@ -302,6 +317,7 @@ def import_availability(repo: Repo, month: str, records: list[dict], replace: bo
                 r["email"] = learned[r["teacher_id"]]
         repo.replace("teacher", rows)
     repo.save_availability(month, pairs)
+    repo.save_respondents(month, respondents)
     return len(pairs) - before, notes
 
 

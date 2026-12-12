@@ -151,7 +151,7 @@ def test_full_flow_create_edit_confirm_messages(repo):
     assert manager.create_messages(repo, MONTH, "鈴木") == []
     bundle = repo.load(MONTH)
     kinds = {m.kind for m in bundle.messages}
-    assert {"notice", "hp"} <= kinds
+    assert "notice" in kinds and "hp" not in kinds
     aoki = next(m for m in bundle.messages if m.teacher_id == "t_01")
     assert aoki.body.startswith("青木先生")
     for line in messages.teacher_schedule("t_01", bundle.assignments, bundle.ctx):
@@ -167,11 +167,39 @@ def test_messages_cannot_be_created_before_confirm(repo):
 def test_unplaced_teacher_gets_thanks_message(repo):
     only = slot_id_of(D2, "PM")
     repo.save_room_blocks(MONTH, {("r_401", only): "esports大会", ("r_403", only): "esports大会"})
+    # 対応可の日がなかった講師(フォームには回答した)
+    repo.save_respondents(MONTH, {"t_06", "t_02"} | {t for t, _ in repo.load(MONTH).ctx.availability})
+    ctx = repo.load(MONTH).ctx
+    repo.save_availability(MONTH, {(t, s) for t, s in ctx.availability if t != "t_02"})
     manager.create_plan(repo, MONTH)
     assert manager.confirm(repo, MONTH) == []
+    manager.create_messages(repo, MONTH, "竹内")
+    msgs = {m.teacher_id: m for m in repo.load(MONTH).messages}
+    assert msgs["t_06"].kind == "unplaced" and "教室の兼ね合い" in msgs["t_06"].body
+    assert msgs["t_02"].kind == "declined" and "ご調整が難しい" in msgs["t_02"].body
+    assert "竹内です。" in msgs["t_02"].body and "12月" in msgs["t_02"].body
+
+
+def test_addition_message_after_edit(repo):
+    """送信済みのあとで日程を増やしたら、増えた分だけ追加依頼を作る。送った分は残す。"""
+    manager.create_plan(repo, MONTH)
+    plan = repo.load(MONTH).assignments
+    extra = plan[-1]
+    repo.save_assignments(MONTH, plan[:-1])  # 1件を外して確定・送信
+    assert manager.confirm(repo, MONTH) == []
     manager.create_messages(repo, MONTH)
-    kato = next(m for m in repo.load(MONTH).messages if m.teacher_id == "t_06")
-    assert kato.kind == "thanks" and "来月" in kato.body
+    manager.mark_contacted(repo, MONTH)
+    sent = repo.load(MONTH).messages
+    manager.unconfirm(repo, MONTH)
+    bundle = repo.load(MONTH)
+    assert {m.message_id for m in bundle.messages} == {m.message_id for m in sent}
+    repo.save_assignments(MONTH, bundle.assignments + [extra])  # あとで足す
+    assert manager.confirm(repo, MONTH) == []
+    assert manager.create_messages(repo, MONTH) == []
+    msgs = repo.load(MONTH).messages
+    add = [m for m in msgs if m.kind == "addition"]
+    assert [m.teacher_id for m in add] == [extra.teacher_id] and "追加" in add[0].subject
+    assert sum(m.status == "sent" for m in msgs) == len(sent)
 
 
 def test_previous_month_confirmed_assignments_feed_r5(repo):
@@ -241,7 +269,6 @@ def test_polish_reasons_and_messages_with_llm(repo):
     manager.confirm(repo, MONTH)
     assert manager.create_messages(repo, MONTH, "鈴木", client) == []
     msgs = repo.load(MONTH).messages
-    assert any("いつもありがとうございます。" in m.body for m in msgs if m.kind == "hp")
     # 講師への依頼メールは先生の決まった形のまま(AI で変えない)
     assert all(m.body.endswith("どうぞ、引き続きよろしくお願いいたします。") for m in msgs if m.kind == "notice")
     assert all(not any(n in p for n in names) for p in prompts)

@@ -87,6 +87,8 @@ def test_parse_form_rows_reads_half_day_answers():
         ["b@example.com", "井上花子", "対応不可", "午前のみ 対応可", "よろしくお願いします"],
     ]
     recs, notes = sheet_import.parse_form_rows(rows, MONTH)
+    assert {r["name"] for r in recs if r.get("respondent")} == {"青木太郎", "井上花子"}
+    recs = [r for r in recs if not r.get("respondent")]
     got = {(r["name"], r["day"].day, r["period"]) for r in recs}
     assert got == {("青木太郎", 6, "AM"), ("青木太郎", 6, "PM"), ("青木太郎", 13, "PM"), ("井上花子", 13, "AM")}
     assert notes == []
@@ -95,6 +97,7 @@ def test_parse_form_rows_reads_half_day_answers():
 def test_form_year_rolls_over_for_january():
     rows = [["講師名", "12/27(日)", "1/10(日)"], ["青木", "午前午後 対応可", "対応不可"]]
     recs, _ = sheet_import.parse_form_rows(rows, "2027-01")
+    recs = [r for r in recs if not r.get("respondent")]
     assert recs[0]["day"] == date(2026, 12, 27)
 
 

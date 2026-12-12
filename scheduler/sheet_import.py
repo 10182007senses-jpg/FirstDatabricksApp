@@ -283,6 +283,7 @@ def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]
         if not name:
             continue
         email = str(cell(row, email_col) or "").strip().lower() if email_col is not None else ""
+        out.append({"name": name, "email": email, "day": None, "period": "", "respondent": True})
         for i, day in day_cols:
             for period in parse_answer(cell(row, i)):
                 out.append({"name": name, "email": email, "day": day, "period": period})

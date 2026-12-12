@@ -59,6 +59,8 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     # ---- 毎月発生するデータ
     "adjustment": [("adjustment_id", "STRING"), ("target_month", "STRING"), ("status", "STRING")],
     "availability": [("adjustment_id", "STRING"), ("teacher_id", "STRING"), ("slot_id", "STRING")],
+    # フォームに回答した講師(対応可の日がない講師にもお礼の連絡をするため)
+    "respondent": [("adjustment_id", "STRING"), ("teacher_id", "STRING")],
     "room_block": [("room_id", "STRING"), ("slot_id", "STRING"), ("reason", "STRING")],
     "assignment": [
         ("assignment_id", "STRING"), ("adjustment_id", "STRING"), ("slot_id", "STRING"),

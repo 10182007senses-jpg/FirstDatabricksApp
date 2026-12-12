@@ -332,6 +332,8 @@ class Repo:
             for r in self.read("availability", "adjustment_id = ?", aid):
                 if r["slot_id"] in ctx.slots:
                     ctx.availability.add((r["teacher_id"], r["slot_id"]))
+            for r in self.read("respondent", "adjustment_id = ?", aid):
+                ctx.respondents.add(r["teacher_id"])
             bundle.assignments = [
                 Assignment(r["assignment_id"], r["slot_id"], r["course_id"], r["teacher_id"], r["room_id"],
                            r["status"] or "draft", r["reason"] or "", bool(r["manual"]))
@@ -372,7 +374,7 @@ class Repo:
         adj = self.get_adjustment(month)
         if adj:
             aid = [adj["adjustment_id"]]
-            for t in ("availability", "assignment", "message", "assignment_change", "week_target"):
+            for t in ("availability", "respondent", "assignment", "message", "assignment_change", "week_target"):
                 counts[t] = len(self.read(t, "adjustment_id = ?", aid))
                 self.delete(t, "adjustment_id = ?", aid)
             self.delete("adjustment", "adjustment_id = ?", aid)
@@ -412,6 +414,11 @@ class Repo:
         adj = self.ensure_adjustment(month)
         rows = [{"adjustment_id": adj["adjustment_id"], "teacher_id": t, "slot_id": s} for t, s in sorted(pairs)]
         self.replace("availability", rows, "adjustment_id = ?", [adj["adjustment_id"]])
+
+    def save_respondents(self, month: str, teachers: set[str]) -> None:
+        adj = self.ensure_adjustment(month)
+        rows = [{"adjustment_id": adj["adjustment_id"], "teacher_id": t} for t in sorted(teachers)]
+        self.replace("respondent", rows, "adjustment_id = ?", [adj["adjustment_id"]])
 
     def save_room_blocks(self, month: str, blocks: dict[tuple[str, str], str]) -> None:
         rows = [{"room_id": r, "slot_id": s, "reason": why} for (r, s), why in sorted(blocks.items())]

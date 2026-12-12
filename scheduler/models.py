@@ -167,6 +167,7 @@ class Context:
     room_software: list[RoomSoftware] = field(default_factory=list)
     slots: dict[str, Slot] = field(default_factory=dict)
     availability: set[tuple[str, str]] = field(default_factory=set)  # (teacher_id, slot_id)
+    respondents: set[str] = field(default_factory=set)  # フォームに回答した講師(対応可の日がなくても)
     room_blocks: dict[tuple[str, str], str] = field(default_factory=dict)  # (room_id, slot_id) -> 理由
     week_targets: dict[tuple[str, str], int] = field(default_factory=dict)  # (week_key, genre_id) -> コマ数
     previous: list[PrevAssignment] = field(default_factory=list)
