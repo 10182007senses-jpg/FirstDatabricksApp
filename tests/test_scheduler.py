@@ -582,3 +582,22 @@ def test_my_school_in_afternoon_is_warned(repo):
     pm = next(s for s in ctx.slots.values() if s.period == "PM")
     a = Assignment("x", pm.slot_id, "c_my", next(iter(ctx.teachers)), next(iter(ctx.rooms)))
     assert any(f.rule == "Myスクール" for f in rules.check_warnings([a], ctx))
+
+
+def test_quickref_month_title_free_rooms_and_colors(repo):
+    """早見表: 1行目に「◯月」、空き教室の列(lab・第三校舎を除く)、IT とロボットは同じ色。"""
+    import io
+    from openpyxl import load_workbook
+    from scheduler import quickref
+    manager.create_plan(repo, MONTH)
+    bundle = repo.load(MONTH)
+    ws = load_workbook(io.BytesIO(quickref.build_quickref(bundle.assignments, bundle.ctx))).active
+    assert ws.cell(1, 2).value == "2026年12月 体験授業早見表"
+    day = min(s.day for s in bundle.ctx.slots.values())
+    text = quickref.free_rooms_text(day, bundle.assignments, bundle.ctx)
+    assert text.startswith("午前:") and "lab" not in text.lower()
+    used = {bundle.ctx.room_name(a.room_id) for a in bundle.assignments
+            if bundle.ctx.slots[a.slot_id].day == day and a.slot_id.endswith("AM")}
+    first_line = text.splitlines()[0]
+    assert not any(f" {r}、" in first_line or first_line.endswith(" " + r) for r in used)
+    assert quickref.GENRE_COLORS["IT"] == quickref.GENRE_COLORS["ロボット"]

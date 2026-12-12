@@ -781,19 +781,22 @@ def quickref_grid(rows: list[dict], c, locked: bool):
             body = html.Div("＋" if not locked else "", id=ident, n_clicks=0,
                             style={"minHeight": 52, "color": "#bbb", "lineHeight": "52px", **clickable})
             return html.Td(body, rowSpan=2, style={**QR_CELL, "minWidth": 150})
+        half = quickref.half_period(cell)
         body = html.Div([
-            html.Div(cell.name, style={"paddingBottom": 4, "borderBottom": "1px solid #999"}),
-            html.Div(cell.who, style={"paddingTop": 4}),
+            html.Div(cell.name, style={"paddingBottom": 4, "borderBottom": "1px solid #999",
+                                       "color": "#" + quickref.HALF_TEXT_COLOR[half] if half else None}),
+            html.Div(cell.who, style={"paddingTop": 4, "fontSize": 11, "color": "#" + quickref.TEACHER_COLOR}),
         ], id=ident, n_clicks=0, style=clickable)
         bad = cell.ids & flagged
         return html.Td(body, rowSpan=2, style={
-            **QR_CELL, "minWidth": 150, "background": "#" + colors.get(cell.genre_id, quickref.NO_GENRE_COLOR),
+            **QR_CELL, "minWidth": 150, "background": "#" + quickref.cell_color(colors, cell),
             "outline": "3px solid #fd7e14" if bad else None, "outlineOffset": -3})
 
     head = html.Tr([
         html.Th("イベント名", colSpan=3, style=QR_CELL),
         html.Th("1日最大2つ　選べる体験授業", colSpan=width, style=QR_CELL),
         html.Th("その日に空いている講師", style=QR_CELL),
+        html.Th("空き教室(lab・第三校舎を除く)", style=QR_CELL),
     ])
     body = [head]
     for b in blocks:
@@ -812,6 +815,8 @@ def quickref_grid(rows: list[dict], c, locked: bool):
                 *top,
                 html.Td(free, rowSpan=4, style={**QR_CELL, "textAlign": "left", "verticalAlign": "top",
                                                 "minWidth": 140}),
+                html.Td(b.free_rooms, rowSpan=4, style={**QR_CELL, "textAlign": "left", "verticalAlign": "top",
+                                                        "fontSize": 12, "fontWeight": 400, "minWidth": 120}),
             ]),
             html.Tr([html.Td(b.span, style={**QR_CELL, "background": EVENT_BG})]),
             html.Tr([html.Td(quickref.TIME_TEXT.replace("　", " "), rowSpan=2,
@@ -820,9 +825,9 @@ def quickref_grid(rows: list[dict], c, locked: bool):
             html.Tr([]),
         ]
     legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
-        dmc.Badge(g.name, radius="sm", variant="outline", color="gray",
-                  style={"background": "#" + colors[g.genre_id], "color": "#333"})
-        for g in sorted(c.genres.values(), key=lambda g: g.name)], gap=6, mt="xs")
+        dmc.Badge(label, radius="sm", variant="outline", color="gray", style={"background": "#" + color, "color": "#333"})
+        for label, color in quickref.legend(c)] + [
+        dmc.Text("薄い色・赤字は午前のみ、薄い色・紫字は午後のみ", size="xs", c="dimmed")], gap=6, mt="xs")
     outside = [r for r in rows if r["slot_id"] not in c.slots]
     stale = alert("開催枠から外れた割り当てがあります(早見表には出ません):" + "、".join(
         f"(開催枠なし){r['slot_id'][5:7].lstrip('0')}/{r['slot_id'][8:10].lstrip('0')} "
