@@ -14,7 +14,12 @@ from .models import PERIOD_LABEL, Assignment, Context
 from .solver import new_id
 
 PLACEHOLDER = "[[SCHEDULE]]"
-KIND_LABEL = {"notice": "対応日のお知らせ", "thanks": "お礼と来月のお願い", "hp": "HP業者への連絡"}
+KIND_LABEL = {"notice": "依頼", "addition": "追加依頼", "unplaced": "回答ありがとう(今回は組めず)",
+              "declined": "回答ありがとう(対応可の日なし)",
+              # 以前の版で作った下書き(表示だけ)
+              "thanks": "お礼と来月のお願い", "hp": "HP業者への連絡"}
+# 講師の日程を載せる連絡文
+SCHEDULE_KINDS = ("notice", "addition")
 
 
 @dataclass
@@ -68,46 +73,13 @@ def teacher_schedule(teacher_id: str, assignments: list[Assignment], ctx: Contex
     return [day_block(d, ps, ctx) for d, ps in sorted(days.items())]
 
 
-def hp_schedule(assignments: list[Assignment], ctx: Context) -> list[str]:
-    rows = [a for a in assignments if a.slot_id in ctx.slots]
-    def event(a: Assignment) -> str:
-        name = ctx.event_name(ctx.slots[a.slot_id].day)
-        return f"【{name}】" if name else ""
-
-    return [
-        f"・{ctx.slots[a.slot_id].label} {event(a)}{ctx.course_name(a.course_id)}"
-        f"(担当:{ctx.teacher_name(a.teacher_id)})"
-        for a in _ordered(rows, ctx)
-    ]
-
-
 def _templates(ctx: Context, sender: str) -> dict[str, tuple[str, str]]:
     m = _month_label(ctx)
-    sign = f"広報 {sender}" if sender else "広報担当"
-    # 広報の先生がふだん送っている依頼メールの形。設定画面で文面を変えていれば、そちらを使う
-    subj, body = _templates_raw()["notice"]
-    subj = ctx.settings.mail_subject.strip() or subj
-    body = ctx.settings.mail_body.strip() or body
-    return {
-        "notice": (_fill(subj, m, sender), _fill(body, m, sender)),
-        "thanks": (
-            f"【体験授業】{m}の日程ご回答のお礼",
-            "{name}先生\n\nお疲れさまです。" + sign + "です。\n"
-            f"{m}のオープンキャンパス体験授業について、日程のご回答をありがとうございました。\n"
-            "今回は教室や他の授業との兼ね合いで、ご担当をお願いできる枠をご用意できませんでした。\n"
-            "せっかくご回答いただいたのに申し訳ありません。\n"
-            "来月はぜひお願いしたいと考えておりますので、改めて日程を伺わせてください。\n"
-            "どうぞよろしくお願いいたします。\n\n" + sign,
-        ),
-        "hp": (
-            f"【体験授業】{m}の開催内容のご連絡",
-            "ご担当者様\n\nいつもお世話になっております。" + sign + "です。\n"
-            f"{m}のオープンキャンパス体験授業の内容が決まりましたので、HPへの掲載をお願いいたします。\n\n"
-            f"{PLACEHOLDER}\n\n"
-            "ご不明な点がありましたらお知らせください。\n"
-            "どうぞよろしくお願いいたします。\n\n" + sign,
-        ),
-    }
+    raw = _templates_raw()
+    # 依頼メールは設定画面で文面を変えていれば、そちらを使う
+    subj, body = raw["notice"]
+    raw["notice"] = (ctx.settings.mail_subject.strip() or subj, ctx.settings.mail_body.strip() or body)
+    return {k: (_fill(subj, m, sender), _fill(body, m, sender)) for k, (subj, body) in raw.items()}
 
 
 # 依頼メールのひな形に書ける差し込み(設定画面で文面を変えるとき)
@@ -121,16 +93,50 @@ def default_notice() -> tuple[str, str]:
 
 
 def _templates_raw() -> dict[str, tuple[str, str]]:
-    return {"notice": (
-        "【確認後ご返信願い】{月}の体験授業依頼日について",
-        "{先生名}先生\n\nお世話になります。\n{差出人}です。\n\n"
-        "お待たせいたしました。\n{月}の体験授業依頼日について、以下日程でご依頼させていただきたく"
-        "ご連絡させていただきました。\n\n"
-        "{日程}\n\n"
-        "体験授業の日程は、ご回答いただいた日程から調整しております。\n"
-        "確認後、ご返信の程お願い致します。\n\n"
-        "どうぞ、引き続きよろしくお願いいたします。",
-    )}
+    """広報の先生がふだん送っている文面。"""
+    return {
+        "notice": (
+            "【確認後ご返信願い】{月}の体験授業依頼日について",
+            "{先生名}先生\n\nお世話になります。\n{差出人}です。\n\n"
+            "お待たせいたしました。\n{月}の体験授業依頼日について、以下日程でご依頼させていただきたく"
+            "ご連絡させていただきました。\n\n"
+            "{日程}\n\n"
+            "体験授業の日程は、ご回答いただいた日程から調整しております。\n"
+            "確認後、ご返信の程お願い致します。\n\n"
+            "どうぞ、引き続きよろしくお願いいたします。",
+        ),
+        # あとで割り当てを直して、日程が増えたとき
+        "addition": (
+            "【確認後ご返信願い】{月}の体験授業 追加のご依頼について",
+            "{先生名}先生\n\nお世話になります。\n{差出人}です。\n\n"
+            "先日ご連絡いたしました{月}の体験授業につきまして、\n"
+            "追加で以下の日程もご依頼させていただきたくご連絡いたしました。\n\n"
+            "{日程}\n\n"
+            "ご回答いただいた日程から調整しております。\n"
+            "確認後、ご返信の程お願い致します。\n\n"
+            "どうぞ、引き続きよろしくお願いいたします。",
+        ),
+        # 回答してくれたが、調整できなかった先生
+        "unplaced": (
+            "{月}の体験授業調整アンケートご回答のお礼",
+            "{先生名}先生\n\nお世話になります。\n{差出人}です。\n\n"
+            "{月}の体験授業調整アンケートに回答いただき、ありがとうございました。\n\n"
+            "せっかくご回答いただいたのですが、今回は教室の兼ね合いで依頼日の調整ができませんでした。\n\n"
+            "お時間をいただいたにもかかわらず、大変申し訳ございません。\n\n"
+            "ぜひまた次回以降もご協力いただけますと幸いです。\n"
+            "来月になりましたら、改めてご案内フォームをお送りいたします。\n\n"
+            "引き続きどうぞよろしくお願いいたします。",
+        ),
+        # 回答してくれたが、対応可の日がなかった先生
+        "declined": (
+            "{月}の体験授業 シートご回答のお礼",
+            "{先生名}先生\n\nお世話になります。\n{差出人}です。\n\n"
+            "ご多忙のところ、シフトのご回答をいただき誠にありがとうございました。\n\n"
+            "{月}の体験授業につきましてはご調整が難しいとのことかしこまりました。\n"
+            "来月の調整の際にもまたご連絡させていただけますと幸いです。\n\n"
+            "どうぞ、引き続きよろしくお願いいたします。",
+        ),
+    }
 
 
 def _fill(text: str, month: str, sender: str) -> str:
@@ -138,77 +144,77 @@ def _fill(text: str, month: str, sender: str) -> str:
             .replace("{先生名}", "{name}").replace("{日程}", PLACEHOLDER))
 
 
-def _polish(body: str, ctx: Context, client: llm.LLMClient | None) -> str:
-    """あいさつ文だけを LLM で整える。日程の目印が欠けたら元の文を使う。"""
-    if client is None or not client.available:
-        return body
-    system = (
-        "次の連絡文の下書きを、専門学校の広報担当が同僚の講師や取引先に送る、"
-        "丁寧で簡潔な日本語のメールとして整えてください。"
-        f"{PLACEHOLDER} という目印は日程の表に置き換わるので、1回だけ、そのままの形で残してください。"
-        "日付・教室・授業名などの新しい情報は足さないでください。本文だけを出力してください。"
-    )
-    answer = client.complete(system, body, [t.name for t in ctx.teachers.values()], max_tokens=1000)
-    if not answer or answer.count(PLACEHOLDER) != body.count(PLACEHOLDER) \
-            or answer.count("{name}") != body.count("{name}"):
-        return body
-    return answer.strip()
-
-
 def build_messages(assignments: list[Assignment], ctx: Context, sender: str = "",
-                   client: llm.LLMClient | None = None) -> list[Message]:
-    """確定した割り当てから、講師ごと・HP業者宛ての下書きを作る。"""
-    # あいさつ文は種類ごとに1回だけ整える(講師名と日程はそのあとで差し込む)
-    # 依頼メール(notice)は先生の決まった形なので整えない
-    templates = {k: (subj, body if k == "notice" else _polish(body, ctx, client))
-                 for k, (subj, body) in _templates(ctx, sender).items()}
-    out: list[Message] = []
+                   client: llm.LLMClient | None = None, sent: list[Message] | None = None) -> list[Message]:
+    """確定した割り当てから、講師ごとの下書きを作る。
+
+    sent(送信済みの連絡文)があれば、送った分はそのまま残し、あとで増えた日程だけを「追加依頼」にする。
+    なければ、割り当てがある講師に依頼、回答したのに組めなかった講師と、対応可の日がなかった講師にお礼を作る。
+    文面は広報の先生の決まった形なので、AI では整えない(client は使わない)。
+    """
+    templates = _templates(ctx, sender)
     placed = {a.teacher_id for a in assignments}
     offered = {t for (t, s) in ctx.availability if s in ctx.slots and t in ctx.teachers}
+    declined = {t for t in ctx.respondents if t in ctx.teachers} - offered - placed
 
-    for teacher_id in sorted(placed | offered, key=lambda t: ctx.teacher_name(t)):
-        kind = "notice" if teacher_id in placed else "thanks"
+    def make(kind: str, teacher_id: str, blocks: list[str] | None = None) -> Message:
         subject, body = templates[kind]
-        body = body.replace("{name}", ctx.teacher_name(teacher_id).removesuffix("先生"))
-        body = body.replace(PLACEHOLDER, "\n\n".join(teacher_schedule(teacher_id, assignments, ctx)))
-        out.append(Message(new_id(), teacher_id, kind, subject, body))
+        name = ctx.teacher_name(teacher_id).removesuffix("先生")
+        body = body.replace("{name}", name).replace(PLACEHOLDER, "\n\n".join(blocks or []))
+        return Message(new_id(), teacher_id, kind, subject.replace("{name}", name), body)
 
-    if assignments:
-        subject, body = templates["hp"]
-        body = body.replace(PLACEHOLDER, "\n".join(hp_schedule(assignments, ctx)))
-        out.append(Message(new_id(), None, "hp", subject, body))
+    sent = [m for m in (sent or []) if m.status == "sent"]
+    if sent:
+        out = list(sent)
+        sent_body: dict[str, str] = {}
+        for m in sent:
+            if m.kind in SCHEDULE_KINDS and m.teacher_id:
+                sent_body[m.teacher_id] = sent_body.get(m.teacher_id, "") + "\n" + m.body
+        for t in sorted(placed, key=ctx.teacher_name):
+            new = [b for b in teacher_schedule(t, assignments, ctx) if b not in sent_body.get(t, "")]
+            if new:
+                out.append(make("addition", t, new))
+        return out
+
+    out: list[Message] = []
+    for t in sorted(placed | offered | declined, key=ctx.teacher_name):
+        if t in placed:
+            out.append(make("notice", t, teacher_schedule(t, assignments, ctx)))
+        else:
+            out.append(make("unplaced" if t in offered else "declined", t))
     return out
 
 
+def _dated_blocks(body: str) -> list[str]:
+    return re.findall(r"^\d{1,2}/\d{1,2}\(.\).*$", body, re.M)
+
+
 def verify_messages(messages: list[Message], assignments: list[Assignment], ctx: Context) -> list[str]:
-    """確定した割り当てと連絡文を照合する。食い違いがあれば内容を返す(目標は0件)。"""
+    """確定した割り当てと連絡文を照合する。食い違いがあれば内容を返す(目標は0件)。
+    依頼と追加依頼を合わせて、講師ごとの日程が割り当てと同じかを見る。"""
     problems: list[str] = []
-    by_teacher = {m.teacher_id: m for m in messages if m.kind in ("notice", "thanks")}
+    bodies: dict[str, list[str]] = {}
+    for m in messages:
+        if m.kind in SCHEDULE_KINDS and m.teacher_id:
+            bodies.setdefault(m.teacher_id, []).append(m.body)
     placed = {a.teacher_id for a in assignments}
-    all_lines = {t: teacher_schedule(t, assignments, ctx) for t in placed}
 
     for teacher_id in placed:
-        msg = by_teacher.get(teacher_id)
-        if msg is None or msg.kind != "notice":
-            problems.append(f"{ctx.teacher_name(teacher_id)}宛ての対応日のお知らせがありません")
+        text = "\n".join(bodies.get(teacher_id, []))
+        if not text:
+            problems.append(f"{ctx.teacher_name(teacher_id)}宛ての依頼がありません")
             continue
-        for block in all_lines[teacher_id]:
-            if block not in msg.body:
-                head = block.splitlines()[0]
-                problems.append(f"{ctx.teacher_name(teacher_id)}宛て:「{head}」の日程が連絡文と合いません")
-        if len(re.findall(r"^\d{1,2}/\d{1,2}\(.\)", msg.body, re.M)) != len(all_lines[teacher_id]):
-            problems.append(f"{ctx.teacher_name(teacher_id)}宛て:連絡文の日程の数が割り当てと合いません")
-    for teacher_id, msg in by_teacher.items():
-        if msg.kind == "notice" and teacher_id not in placed:
-            problems.append(f"{ctx.teacher_name(teacher_id)}宛て:割り当てがないのに対応日のお知らせがあります")
-
-    hp = [m for m in messages if m.kind == "hp"]
-    if assignments and not hp:
-        problems.append("HP業者宛ての連絡文がありません")
-    for m in hp:
-        for line in hp_schedule(assignments, ctx):
-            if line not in m.body:
-                problems.append(f"HP業者宛て:「{line[1:]}」が連絡文にありません")
-        if m.body.count("\n・") != len(assignments):
-            problems.append("HP業者宛て:連絡文の日程の数が割り当てと合いません")
+        blocks = teacher_schedule(teacher_id, assignments, ctx)
+        for block in blocks:
+            if block not in text:
+                problems.append(f"{ctx.teacher_name(teacher_id)}宛て:「{block.splitlines()[0]}」の日程が連絡文と合いません")
+        heads = {b.splitlines()[0] for b in blocks}
+        for line in _dated_blocks(text):
+            if line not in heads:
+                problems.append(f"{ctx.teacher_name(teacher_id)}宛て:送った「{line}」は今の割り当てにありません"
+                                "(取り消しの連絡が必要です)")
+    for teacher_id in bodies:
+        if teacher_id not in placed:
+            problems.append(f"{ctx.teacher_name(teacher_id)}宛て:割り当てがないのに依頼があります"
+                            "(送信済みなら取り消しの連絡が必要です)")
     return problems

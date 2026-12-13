@@ -21,7 +21,7 @@ import dash_mantine_components as dmc
 from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import llm, manager, messages, quickref, rules, sample_data, sheet_import, solver
+from scheduler import llm, manager, messages, models, quickref, rules, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
 from scheduler.solver import new_id
@@ -406,11 +406,38 @@ def prep_tab(bundle):
     return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle)])
 
 
+# 「優先する系統」でまとめて選ぶ系統(広報の先生の要望: IT とロボットは同じジャンルとして扱う)
+FOCUS_GROUPS = [("IT・ロボット", ("IT", "ロボット"))]
+
+
+def focus_options(c):
+    """優先する系統の選択肢と、保存値 -> 選択肢の値 の変換。
+    「全て」(偏りなく)、まとめた系統(IT・ロボット)、ほかの系統の順。"""
+    by_name = {g.name: g.genre_id for g in c.genres.values()}
+    options = [{"label": "全て", "value": models.ALL_GENRES}]
+    grouped: dict[str, str] = {}
+    for label, names in FOCUS_GROUPS:
+        ids = [by_name[n] for n in names if n in by_name]
+        if len(ids) > 1:
+            value = ",".join(ids)
+            options.append({"label": label, "value": value})
+            grouped.update({i: value for i in ids})
+    options += [{"label": g.name, "value": g.genre_id}
+                for g in sorted(c.genres.values(), key=lambda g: g.name) if g.genre_id not in grouped]
+
+    def value_of(saved):
+        if not saved:
+            return None
+        parts = saved.split(",")
+        return grouped.get(parts[0], saved) if all(p in grouped for p in parts) else saved
+    return options, value_of
+
+
 def slot_card(bundle):
     c = bundle.ctx
     year, month = int(bundle.month[:4]), int(bundle.month[5:7])
     picked = set(c.slots)
-    genre_options = [{"label": g.name, "value": g.genre_id} for g in sorted(c.genres.values(), key=lambda g: g.name)]
+    genre_options, focus_value = focus_options(c)
     head = dmc.TableThead(dmc.TableTr([dmc.TableTh(w, style={"textAlign": "center"}) for w in WEEKDAYS]))
     rows = []
     for week in calendar.Calendar(firstweekday=0).monthdatescalendar(year, month):
@@ -433,7 +460,7 @@ def slot_card(bundle):
                              checked=slot_id_of(d, "PM") in picked),
                 dmc.TextInput(id={"type": "event", "day": d.isoformat()}, value=c.event_name(d),
                               placeholder="イベント名", size="xs", **{"aria-label": f"{d.month}/{d.day}のイベント名"}),
-                dmc.Select(id={"type": "focus", "day": d.isoformat()}, data=genre_options, value=c.day_focus.get(d),
+                dmc.Select(id={"type": "focus", "day": d.isoformat()}, data=genre_options, value=focus_value(c.day_focus.get(d)),
                            placeholder="優先する系統", size="xs", clearable=True,
                            **{"aria-label": f"{d.month}/{d.day}に優先して入れたい系統"}),
             ], gap=4), style={"verticalAlign": "top"}))
@@ -754,19 +781,22 @@ def quickref_grid(rows: list[dict], c, locked: bool):
             body = html.Div("＋" if not locked else "", id=ident, n_clicks=0,
                             style={"minHeight": 52, "color": "#bbb", "lineHeight": "52px", **clickable})
             return html.Td(body, rowSpan=2, style={**QR_CELL, "minWidth": 150})
+        half = quickref.half_period(cell)
         body = html.Div([
-            html.Div(cell.name, style={"paddingBottom": 4, "borderBottom": "1px solid #999"}),
-            html.Div(cell.who, style={"paddingTop": 4}),
+            html.Div(cell.name, style={"paddingBottom": 4, "borderBottom": "1px solid #999",
+                                       "color": "#" + quickref.HALF_TEXT_COLOR[half] if half else None}),
+            html.Div(cell.who, style={"paddingTop": 4, "fontSize": 11, "color": "#" + quickref.TEACHER_COLOR}),
         ], id=ident, n_clicks=0, style=clickable)
         bad = cell.ids & flagged
         return html.Td(body, rowSpan=2, style={
-            **QR_CELL, "minWidth": 150, "background": "#" + colors.get(cell.genre_id, quickref.NO_GENRE_COLOR),
+            **QR_CELL, "minWidth": 150, "background": "#" + quickref.cell_color(colors, cell),
             "outline": "3px solid #fd7e14" if bad else None, "outlineOffset": -3})
 
     head = html.Tr([
         html.Th("イベント名", colSpan=3, style=QR_CELL),
         html.Th("1日最大2つ　選べる体験授業", colSpan=width, style=QR_CELL),
         html.Th("その日に空いている講師", style=QR_CELL),
+        html.Th("空き教室(lab・第三校舎を除く)", style=QR_CELL),
     ])
     body = [head]
     for b in blocks:
@@ -785,6 +815,8 @@ def quickref_grid(rows: list[dict], c, locked: bool):
                 *top,
                 html.Td(free, rowSpan=4, style={**QR_CELL, "textAlign": "left", "verticalAlign": "top",
                                                 "minWidth": 140}),
+                html.Td(b.free_rooms, rowSpan=4, style={**QR_CELL, "textAlign": "left", "verticalAlign": "top",
+                                                        "fontSize": 12, "fontWeight": 400, "minWidth": 120}),
             ]),
             html.Tr([html.Td(b.span, style={**QR_CELL, "background": EVENT_BG})]),
             html.Tr([html.Td(quickref.TIME_TEXT.replace("　", " "), rowSpan=2,
@@ -793,9 +825,9 @@ def quickref_grid(rows: list[dict], c, locked: bool):
             html.Tr([]),
         ]
     legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
-        dmc.Badge(g.name, radius="sm", variant="outline", color="gray",
-                  style={"background": "#" + colors[g.genre_id], "color": "#333"})
-        for g in sorted(c.genres.values(), key=lambda g: g.name)], gap=6, mt="xs")
+        dmc.Badge(label, radius="sm", variant="outline", color="gray", style={"background": "#" + color, "color": "#333"})
+        for label, color in quickref.legend(c)] + [
+        dmc.Text("薄い色・赤字は午前のみ、薄い色・紫字は午後のみ", size="xs", c="dimmed")], gap=6, mt="xs")
     outside = [r for r in rows if r["slot_id"] not in c.slots]
     stale = alert("開催枠から外れた割り当てがあります(早見表には出ません):" + "、".join(
         f"(開催枠なし){r['slot_id'][5:7].lstrip('0')}/{r['slot_id'][8:10].lstrip('0')} "
@@ -1028,8 +1060,7 @@ def msg_tab(bundle):
     if bundle.status not in ("confirmed", "contacted"):
         return alert("連絡文は、「② 割り当て案」で割り当てを確定してから作ります。", "info")
     controls = dmc.Group([
-        dmc.TextInput(id="msg-sender", placeholder="差出人の名前(例:鈴木)", size="sm", w=220),
-        dmc.Checkbox(id="msg-ai", label="あいさつ文をAIで整える", checked=False, disabled=not llm_client.available),
+        dmc.TextInput(id="msg-sender", placeholder="差出人の名前(例:竹内)", size="sm", w=220),
         button("連絡文の下書きを作る", "msg-create", primary=True),
         button("送信が済んだら「連絡済」にする", "msg-sent",
                disabled=not bundle.messages or bundle.status == "contacted"),
@@ -1040,14 +1071,15 @@ def msg_tab(bundle):
     problems = messages.verify_messages(bundle.messages, bundle.assignments, c)
     check = alert("確定した割り当てと連絡文の照合:食い違い 0件", "success") if not problems else \
         alert("確定した割り当てと連絡文に食い違いがあります。下書きを作り直してください。", "danger", problems)
-    order = {"notice": 0, "thanks": 1, "hp": 2}
+    order = {"notice": 0, "addition": 1, "unplaced": 2, "declined": 3}
     items = []
-    for i, m in enumerate(sorted(bundle.messages, key=lambda m: (order[m.kind], c.teacher_name(m.teacher_id or "")))):
+    for i, m in enumerate(sorted(bundle.messages, key=lambda m: (order.get(m.kind, 9), c.teacher_name(m.teacher_id or "")))):
         to = "HP業者" if m.kind == "hp" else c.teacher_name(m.teacher_id)
         items.append(dmc.AccordionItem([
             dmc.AccordionControl(dmc.Group([
                 dmc.Text(f"{to} 宛て", fw=500, size="sm"),
-                dmc.Badge(messages.KIND_LABEL[m.kind], variant="light", color="gray", radius="sm"),
+                dmc.Badge(messages.KIND_LABEL.get(m.kind, m.kind), variant="light", color="gray", radius="sm"),
+                dmc.Badge("送信済み", variant="light", color="green", radius="sm") if m.status == "sent" else None,
             ], gap="sm")),
             dmc.AccordionPanel([
                 dmc.Group([dmc.Text("件名", size="xs", c="dimmed"), dmc.Text(m.subject, id=f"msg-subject-{i}", size="sm"),
@@ -1069,12 +1101,11 @@ def msg_tab(bundle):
     ])
 
 
-@app.callback(*NOTICE, Input("msg-create", "n_clicks"), State("msg-sender", "value"), State("msg-ai", "checked"),
+@app.callback(*NOTICE, Input("msg-create", "n_clicks"), State("msg-sender", "value"),
               *MONTH_STATE, prevent_initial_call=True)
 @action
-def create_messages(_, sender, use_ai, year, month):
-    problems = manager.create_messages(repo, month_key(year, month), (sender or "").strip(),
-                                       llm_client if use_ai else None)
+def create_messages(_, sender, year, month):
+    problems = manager.create_messages(repo, month_key(year, month), (sender or "").strip())
     if problems:
         return done("下書きを作りましたが、割り当てとの食い違いがあります。", "danger", problems)
     return done("連絡文の下書きを作りました。日付・授業・教室は確定した割り当てから差し込んでいます。")
@@ -1103,6 +1134,9 @@ MASTERS = [
     ("key_course", "重点授業", "優先度の表の黄色いマスの授業。2週続けて空けないように、前に開いてから1週間たつと先に入れます"
      "(ルール一覧 No.5)。入れられないときは「代わりの授業」を入れます(例:デジタルイラスト → キャラクターデザイン)。",
      [("course_id", "重点授業", "ref:course", True), ("substitute_course_id", "代わりの授業", "optref:course", True)]),
+    ("course_conflict", "同時に入れない授業", "同じ時間(同じ枠)に入れない授業の組(例:デジタルアニメとデジタルイラスト)。"
+     "案を作るときに避け、保存のときにも確かめます。",
+     [("course_id", "体験授業", "ref:course", True), ("other_course_id", "同時に入れない授業", "ref:course", True)]),
     ("teacher_priority", "講師の優先順位", "同じ授業なら上の行の講師ほど優先(1 がいちばん)。体験授業一覧の行の順から取り込みます。",
      [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
       ("rank", "優先順位", "int", True)]),
@@ -1113,9 +1147,11 @@ MASTERS = [
     ("course_room", "授業×教室", "体験授業一覧の「優先して入れる教室」「予備教室」。優先→予備の順、同じ区分なら順番の小さい教室から使います。",
      [("course_id", "体験授業", "ref:course", True), ("room_id", "教室", "ref:room", True),
       ("priority", "区分", "priority", True), ("sort_order", "順番", "int", True)]),
-    ("room", "教室", "教室シートから取り込みます。「使う」が「いいえ」の教室は割り当てに使いません。"
+    ("room", "教室", "教室シートから取り込みます。「使う」が「いいえ」の教室は割り当てに使いません(いつも使えない教室)。"
+     "「書かれた授業だけ」が「はい」の教室は、体験授業一覧で優先・予備に書いた授業だけに使います(lab1・502・503 など)。"
      "第一校舎の使える教室が埋まるまで授業を入れます。",
-     [("name", "教室名", "text", True), ("usable", "使う", "bool", True)]),
+     [("name", "教室名", "text", True), ("usable", "使う", "bool", True),
+      ("only_listed", "書かれた授業だけ", "bool", True)]),
     ("room_alternative", "代わりの教室", "工事中などに、元の教室の授業を入れてよい教室と期限(R11。ルール一覧 No.4)。"
      "ここに書いた教室(第三校舎など)は、代わりとしてだけ使います。日付は 2027-02-28 の形で入れます。",
      [("room_id", "元の教室", "ref:room", True), ("alt_room_id", "代わりの教室", "ref:room", True),
@@ -1314,6 +1350,8 @@ def seed_demo(_, year, month):
 # ================================================================ 設定
 
 SETTING_LABELS = [
+    ("creator_day_max", "クリエイターの授業を1日に入れる上限",
+     "その日に優先する系統がクリエイターでないときだけ。0 にすると上限なし"),
     ("reserve_rooms", "3月に各枠で残す空き教室の数", ""),
     ("stale_days", "ソフト情報の確認日が古いとみなす日数", "これより古い情報を使うと警告を出します"),
 ]

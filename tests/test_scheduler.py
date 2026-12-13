@@ -151,7 +151,7 @@ def test_full_flow_create_edit_confirm_messages(repo):
     assert manager.create_messages(repo, MONTH, "鈴木") == []
     bundle = repo.load(MONTH)
     kinds = {m.kind for m in bundle.messages}
-    assert {"notice", "hp"} <= kinds
+    assert "notice" in kinds and "hp" not in kinds
     aoki = next(m for m in bundle.messages if m.teacher_id == "t_01")
     assert aoki.body.startswith("青木先生")
     for line in messages.teacher_schedule("t_01", bundle.assignments, bundle.ctx):
@@ -167,11 +167,39 @@ def test_messages_cannot_be_created_before_confirm(repo):
 def test_unplaced_teacher_gets_thanks_message(repo):
     only = slot_id_of(D2, "PM")
     repo.save_room_blocks(MONTH, {("r_401", only): "esports大会", ("r_403", only): "esports大会"})
+    # 対応可の日がなかった講師(フォームには回答した)
+    repo.save_respondents(MONTH, {"t_06", "t_02"} | {t for t, _ in repo.load(MONTH).ctx.availability})
+    ctx = repo.load(MONTH).ctx
+    repo.save_availability(MONTH, {(t, s) for t, s in ctx.availability if t != "t_02"})
     manager.create_plan(repo, MONTH)
     assert manager.confirm(repo, MONTH) == []
+    manager.create_messages(repo, MONTH, "竹内")
+    msgs = {m.teacher_id: m for m in repo.load(MONTH).messages}
+    assert msgs["t_06"].kind == "unplaced" and "教室の兼ね合い" in msgs["t_06"].body
+    assert msgs["t_02"].kind == "declined" and "ご調整が難しい" in msgs["t_02"].body
+    assert "竹内です。" in msgs["t_02"].body and "12月" in msgs["t_02"].body
+
+
+def test_addition_message_after_edit(repo):
+    """送信済みのあとで日程を増やしたら、増えた分だけ追加依頼を作る。送った分は残す。"""
+    manager.create_plan(repo, MONTH)
+    plan = repo.load(MONTH).assignments
+    extra = plan[-1]
+    repo.save_assignments(MONTH, plan[:-1])  # 1件を外して確定・送信
+    assert manager.confirm(repo, MONTH) == []
     manager.create_messages(repo, MONTH)
-    kato = next(m for m in repo.load(MONTH).messages if m.teacher_id == "t_06")
-    assert kato.kind == "thanks" and "来月" in kato.body
+    manager.mark_contacted(repo, MONTH)
+    sent = repo.load(MONTH).messages
+    manager.unconfirm(repo, MONTH)
+    bundle = repo.load(MONTH)
+    assert {m.message_id for m in bundle.messages} == {m.message_id for m in sent}
+    repo.save_assignments(MONTH, bundle.assignments + [extra])  # あとで足す
+    assert manager.confirm(repo, MONTH) == []
+    assert manager.create_messages(repo, MONTH) == []
+    msgs = repo.load(MONTH).messages
+    add = [m for m in msgs if m.kind == "addition"]
+    assert [m.teacher_id for m in add] == [extra.teacher_id] and "追加" in add[0].subject
+    assert sum(m.status == "sent" for m in msgs) == len(sent)
 
 
 def test_previous_month_confirmed_assignments_feed_r5(repo):
@@ -241,7 +269,6 @@ def test_polish_reasons_and_messages_with_llm(repo):
     manager.confirm(repo, MONTH)
     assert manager.create_messages(repo, MONTH, "鈴木", client) == []
     msgs = repo.load(MONTH).messages
-    assert any("いつもありがとうございます。" in m.body for m in msgs if m.kind == "hp")
     # 講師への依頼メールは先生の決まった形のまま(AI で変えない)
     assert all(m.body.endswith("どうぞ、引き続きよろしくお願いいたします。") for m in msgs if m.kind == "notice")
     assert all(not any(n in p for n in names) for p in prompts)
@@ -475,6 +502,7 @@ def test_fills_all_rooms_and_moves_rooms_to_fit(repo):
     slot = next(iter(ctx.slots))
     r1, r2, *others = list(ctx.rooms)
     ctx.course_software = {"c_vfx": {"only_r1"}}
+    ctx.course_rooms = {}  # 優先・予備の教室を書いていない授業(どの教室でも使える)
     ctx.room_software = [RoomSoftware(r1, "only_r1", None, None, None)]
     st.add(slot, "t_x", "c_cg", r1)
     for r in others:
@@ -492,6 +520,38 @@ def test_annex_rooms_only_as_alternative(repo):
     ctx.room_alternatives = [RoomAlternative("nothing", room, None, "")]
     plan = solver.generate(ctx)
     assert all(a.room_id != room for a in plan)
+
+
+def test_listed_and_dedicated_rooms(repo):
+    """優先・予備の教室が書かれた授業はその教室だけ。専用の教室(lab1 など)は書かれた授業だけ。第三校舎は自動では使わない。"""
+    from scheduler.models import MAIN
+    ctx = repo.load(MONTH).ctx
+    slot = next(iter(ctx.slots))
+    day = ctx.slots[slot].day
+    r1, r2, *_ = list(ctx.rooms)
+    ctx.course_software = {}
+    ctx.course_rooms = {"c_a": {r1: MAIN}}
+    assert solver.room_ok(ctx, r1, "c_a", day, set()) and not solver.room_ok(ctx, r2, "c_a", day, set())
+    ctx.dedicated_rooms = {r1}
+    assert not solver.room_ok(ctx, r1, "c_free", day, set()) and solver.room_ok(ctx, r2, "c_free", day, set())
+    assert not solver.room_ok(ctx, r2, "c_free", day, {r2})
+
+
+def test_course_conflict_not_same_slot(repo):
+    """同時に入れない授業の組は、同じ枠に入れない。保存時の確認でも見つける。"""
+    ctx = repo.load(MONTH).ctx
+    plan = solver.generate(ctx)
+    by_slot = {}
+    for a in plan:
+        by_slot.setdefault(a.slot_id, []).append(a)
+    slot, items = next((s, i) for s, i in by_slot.items() if len({a.course_id for a in i}) >= 2)
+    a, b = items[0], next(x for x in items if x.course_id != items[0].course_id)
+    ctx.course_conflicts = {frozenset((a.course_id, b.course_id))}
+    assert any(f.rule == "同時" for f in rules.check_must(plan, ctx))
+    plan2 = solver.generate(ctx)
+    for s in {x.slot_id for x in plan2}:
+        cs = {x.course_id for x in plan2 if x.slot_id == s}
+        assert not {a.course_id, b.course_id} <= cs
 
 
 def test_import_key_courses_from_yellow_cells(repo):
@@ -522,3 +582,41 @@ def test_my_school_in_afternoon_is_warned(repo):
     pm = next(s for s in ctx.slots.values() if s.period == "PM")
     a = Assignment("x", pm.slot_id, "c_my", next(iter(ctx.teachers)), next(iter(ctx.rooms)))
     assert any(f.rule == "Myスクール" for f in rules.check_warnings([a], ctx))
+
+
+def test_quickref_month_title_free_rooms_and_colors(repo):
+    """早見表: 1行目に「◯月」、空き教室の列(lab・第三校舎を除く)、IT とロボットは同じ色。"""
+    import io
+    from openpyxl import load_workbook
+    from scheduler import quickref
+    manager.create_plan(repo, MONTH)
+    bundle = repo.load(MONTH)
+    ws = load_workbook(io.BytesIO(quickref.build_quickref(bundle.assignments, bundle.ctx))).active
+    assert ws.cell(1, 2).value == "2026年12月 体験授業早見表"
+    day = min(s.day for s in bundle.ctx.slots.values())
+    text = quickref.free_rooms_text(day, bundle.assignments, bundle.ctx)
+    assert text.startswith("午前:") and "lab" not in text.lower()
+    used = {bundle.ctx.room_name(a.room_id) for a in bundle.assignments
+            if bundle.ctx.slots[a.slot_id].day == day and a.slot_id.endswith("AM")}
+    first_line = text.splitlines()[0]
+    assert not any(f" {r}、" in first_line or first_line.endswith(" " + r) for r in used)
+    assert quickref.GENRE_COLORS["IT"] == quickref.GENRE_COLORS["ロボット"]
+
+
+def test_creator_day_max(repo):
+    """クリエイターは、その日に優先する系統でなければ1日に上限まで。"""
+    ctx = repo.load(MONTH).ctx
+    creator = next((g for g, x in ctx.genres.items() if x.name == "クリエイター"), None)
+    if creator is None:
+        from scheduler.models import Genre
+        creator = "g_creator"
+        ctx.genres[creator] = Genre(creator, "クリエイター", False)
+    import dataclasses
+    ctx.courses = {k: dataclasses.replace(c, genre_id=creator) for k, c in ctx.courses.items()}
+    ctx.settings.creator_day_max = 1
+    ctx.day_focus = {}
+    plan = solver.generate(ctx)
+    per_day = {}
+    for a in plan:
+        per_day.setdefault(ctx.slots[a.slot_id].day, set()).add(a.course_id)
+    assert plan and all(len(v) <= 1 for v in per_day.values())

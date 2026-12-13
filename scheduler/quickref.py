@@ -14,6 +14,7 @@ import io
 from dataclasses import dataclass
 
 from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from .models import Assignment, Context
@@ -23,10 +24,17 @@ WEEKDAY = "月火水木金土日"
 FONT = "メイリオ"
 EVENT_FILL = PatternFill("solid", fgColor="FFA2ECD5")
 COURSE_FILL = PatternFill("solid", fgColor="FFFED582")
-# 系統(分野)ごとの色。淡い色にして、黒い文字が読めるようにする。決まった名前以外は順に割り当てる
-GENRE_COLORS = {"ゲーム": "DDEBF7", "クリエイター": "FCE4EC", "IT": "E2F0D9", "ロボット": "FFE7CC", "esports": "E9E1F5"}
+# 系統(分野)ごとの色(広報の先生の指定: IT・ロボットは青、ゲームはオレンジ、esports は緑、クリエイターはピンク)。
+# 黒い文字が読める淡い色。午前のみ・午後のみの授業は、さらに薄い色にして見分ける。決まった名前以外は順に割り当てる
+GENRE_COLORS = {"IT": "BDD7EE", "ロボット": "BDD7EE", "ゲーム": "F8CBAD", "esports": "C6EFCE", "クリエイター": "F8C8DC"}
+HALF_COLORS = {"BDD7EE": "E3EEF9", "F8CBAD": "FCE7DA", "C6EFCE": "E6F7E9", "F8C8DC": "FCE6EF"}
+# 凡例でまとめて見せる系統
+LEGEND_GROUPS = {"IT": "IT・ロボット", "ロボット": "IT・ロボット"}
 EXTRA_COLORS = ["FFF2CC", "D9F2F2", "EDEDED"]
 NO_GENRE_COLOR = "F2F2F2"
+TEACHER_COLOR = "1E6B3A"  # 講師名・教室の行(濃い緑)
+HALF_TEXT_COLOR = {"AM": "C00000", "PM": "7030A0"}  # 「※午前のみ」「※午後のみ」の授業名の文字色
+EXCLUDED_FREE = ("lab",)  # 空き教室に出さない教室(名前の頭)。第三校舎も出さない
 
 
 def genre_colors(ctx: Context) -> dict[str | None, str]:
@@ -36,6 +44,46 @@ def genre_colors(ctx: Context) -> dict[str | None, str]:
     for g in sorted(ctx.genres.values(), key=lambda g: g.name):
         out[g.genre_id] = GENRE_COLORS.get(g.name) or next(extra)
     return out
+
+
+def cell_color(colors: dict, cell: "Cell") -> str:
+    """授業のマスの色。午前のみ・午後のみは薄い色。"""
+    base = colors.get(cell.genre_id, NO_GENRE_COLOR)
+    return base if len(cell.periods) == 2 else HALF_COLORS.get(base, base)
+
+
+def half_period(cell: "Cell") -> str | None:
+    return next(iter(cell.periods)) if len(cell.periods) == 1 else None
+
+
+def legend(ctx: Context) -> list[tuple[str, str]]:
+    """色の見方: (表示名, 色)。IT とロボットは1つにまとめる。"""
+    colors = genre_colors(ctx)
+    out: dict[str, str] = {}
+    for g in sorted(ctx.genres.values(), key=lambda g: g.name):
+        out.setdefault(LEGEND_GROUPS.get(g.name, g.name), colors[g.genre_id])
+    return list(out.items())
+
+
+def month_title(ctx: Context) -> str:
+    y, m = int(ctx.target_month[:4]), int(ctx.target_month[5:7])
+    return f"{y}年{m}月 体験授業早見表"
+
+
+def free_rooms_text(day, assignments: list[Assignment], ctx: Context) -> str:
+    """その日の時間帯ごとの空き教室(lab1・lab2・第三校舎を除く)。例: 「午前: 201、303\n午後: 402」。"""
+    from .models import PERIOD_LABEL
+    from .solver import annex_rooms
+
+    annex = annex_rooms(ctx)
+    lines = []
+    for s in sorted((s for s in ctx.slots.values() if s.day == day), key=lambda s: s.period):
+        used = {a.room_id for a in assignments if a.slot_id == s.slot_id}
+        free = [ctx.room_name(r) for r in ctx.rooms
+                if r not in used and r not in annex and (r, s.slot_id) not in ctx.room_blocks
+                and not str(ctx.room_name(r)).lower().startswith(EXCLUDED_FREE)]
+        lines.append(f"{PERIOD_LABEL[s.period]}: " + ("、".join(sorted(free, key=str)) or "なし"))
+    return "\n".join(lines)
 THIN = Side(style="thin")
 BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -66,6 +114,7 @@ class DayBlock:
     span: str  # (午前＋午後) など
     cells: list[Cell | None]
     free: list[tuple[str, str]]  # その日に空いている講師 (ID, 表示名)
+    free_rooms: str = ""  # 時間帯ごとの空き教室
 
 
 def day_courses(assignments: list[Assignment], ctx: Context) -> dict:
@@ -108,7 +157,7 @@ def layout(assignments: list[Assignment], ctx: Context) -> tuple[int, list[DayBl
         span = "（午前＋午後)" if periods == {"AM", "PM"} else "（午前のみ)" if periods == {"AM"} else "（午後のみ)"
         cells: list[Cell | None] = list(courses) + [None] * (width * PER_COLUMN - len(courses))
         blocks.append(DayBlock(day, WEEKDAY[day.weekday()], ctx.event_name(day) or "", span, cells,
-                               free_teacher_ids(day, assignments, ctx)))
+                               free_teacher_ids(day, assignments, ctx), free_rooms_text(day, assignments, ctx)))
     return width, blocks
 
 
@@ -132,12 +181,18 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
             c.number_format = fmt
         return c
 
+    title = put(1, 2, month_title(ctx), size=28, border=None)
+    title.alignment = Alignment(horizontal="left", vertical="center")
+    ws.merge_cells(start_row=1, start_column=2, end_row=1, end_column=last)
+    ws.row_dimensions[1].height = 48
     put(3, 2, "イベント名", size=22)
     ws.merge_cells(start_row=3, start_column=2, end_row=3, end_column=4)
     put(3, first, "1日最大2つ　選べる体験授業", size=26)
     ws.merge_cells(start_row=3, start_column=first, end_row=3, end_column=last)
     extra = last + 1  # その日に空いている講師の列
     put(3, extra, "その日に空いている講師", size=18)
+    rooms_col = extra + 1  # 空き教室の列
+    put(3, rooms_col, "空き教室\n(lab・第三校舎を除く)", size=16)
     ws.row_dimensions[3].height = 69
 
     row = 4
@@ -154,9 +209,13 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
             col = first + i % width
             top = row + (i // width) * 2
             if cell is not None:
-                fill = PatternFill("solid", fgColor="FF" + colors.get(cell.genre_id, NO_GENRE_COLOR))
-                put(top, col, cell.name, fill=fill)
-                put(top + 1, col, cell.who, fill=fill)
+                fill = PatternFill("solid", fgColor="FF" + cell_color(colors, cell))
+                name = put(top, col, cell.name, fill=fill)
+                half = half_period(cell)
+                if half:
+                    name.font = Font(name=FONT, size=18, bold=True, color="FF" + HALF_TEXT_COLOR[half])
+                who = put(top + 1, col, cell.who, fill=fill)
+                who.font = Font(name=FONT, size=13, bold=True, color="FF" + TEACHER_COLOR)
             else:
                 put(top, col, None)
                 put(top + 1, col, None)
@@ -164,6 +223,10 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
         cand.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
         cand.font = Font(name=FONT, size=12)
         ws.merge_cells(start_row=row, start_column=extra, end_row=row + 3, end_column=extra)
+        fr = put(row, rooms_col, b.free_rooms or None, size=12)
+        fr.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+        fr.font = Font(name=FONT, size=12)
+        ws.merge_cells(start_row=row, start_column=rooms_col, end_row=row + 3, end_column=rooms_col)
         for r, h in zip(range(row, row + 4), (87.75, 36, 87.75, 36)):
             ws.row_dimensions[r].height = h
         row += 4
@@ -173,14 +236,15 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.column_dimensions["C"].width = 12.4
     ws.column_dimensions["D"].width = 52.9
     for col in range(first, last + 1):
-        ws.column_dimensions[ws.cell(row=1, column=col).column_letter].width = 55
-    ws.column_dimensions[ws.cell(row=1, column=extra).column_letter].width = 60
+        ws.column_dimensions[get_column_letter(col)].width = 55
+    ws.column_dimensions[get_column_letter(extra)].width = 60
+    ws.column_dimensions[get_column_letter(rooms_col)].width = 40
     # 色の凡例(表の下)
     put(row + 1, 2, "色の見方", size=14, border=None)
-    used = [g for g in sorted(ctx.genres.values(), key=lambda g: g.name)]
-    for k, g in enumerate(used):
-        put(row + 1, first + k, g.name, size=14,
-            fill=PatternFill("solid", fgColor="FF" + colors[g.genre_id]))
+    for k, (label, color) in enumerate(legend(ctx)):
+        put(row + 1, first + k, label, size=14, fill=PatternFill("solid", fgColor="FF" + color))
+    note = put(row + 2, first, "薄い色・赤字は午前のみ、薄い色・紫字は午後のみ", size=12, border=None)
+    note.font = Font(name=FONT, size=12)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
