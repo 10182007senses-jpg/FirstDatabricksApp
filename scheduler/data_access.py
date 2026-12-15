@@ -229,6 +229,16 @@ class Repo:
     def reset_settings(self) -> None:
         self.delete("app_setting")
 
+    # ------------------------------------------------------------ AI エージェントの設定
+
+    def agent_settings(self) -> dict[str, str]:
+        return {r["setting_key"]: r["setting_value"] or "" for r in self.read("agent_setting")}
+
+    def save_agent_settings(self, values: dict[str, str]) -> None:
+        """渡した項目だけ書き換える(ほかの項目は残す)。"""
+        merged = {**self.agent_settings(), **{k: str(v) for k, v in values.items()}}
+        self.replace("agent_setting", [{"setting_key": k, "setting_value": v} for k, v in sorted(merged.items())])
+
     # ------------------------------------------------------------ 月次データ
 
     def get_adjustment(self, month: str) -> dict | None:
