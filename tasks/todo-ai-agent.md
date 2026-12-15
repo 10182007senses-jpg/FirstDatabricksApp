@@ -60,7 +60,7 @@
   - ファイル：`scheduler/schema.py`、`scheduler/proposal.py`、`scheduler/data_access.py`、`tests/test_proposal.py`
   - 依存：なし
 
-- [ ] **T3 代わりの先生・教室を探す**（M）
+- [x] **T3 代わりの先生・教室を探す**（M）
   - 内容：`scheduler/repair.py` を作る
     - `substitute_teacher`：その枠以外の割り当てを固定し、同じ授業を受け持てる、空いている先生を、案を作るときと同じ優先順位で選ぶ
     - `relocate_room`：使えなくなった教室の授業を、ほかの教室へ移す
@@ -74,7 +74,7 @@
   - 依存：T0
 
 ### チェックポイント A
-- [ ] pytest がすべて通る（既存の78件＋新しいテスト）
+- [x] pytest がすべて通る（既存の78件＋新しいテスト）
 - [ ] ユーザーに途中の報告をする
 
 ## 第2段階：フォーム → 早見表の提案

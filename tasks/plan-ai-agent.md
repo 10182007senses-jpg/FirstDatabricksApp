@@ -54,7 +54,7 @@
 ### 第1段階：土台
 - [x] T1 デモ用のデータ（`tools/seed_demo.py`）
 - [x] T2 提案の受け箱の中身（`scheduler/proposal.py`）
-- [ ] T3 代わりの先生・教室を探す（`scheduler/repair.py`）
+- [x] T3 代わりの先生・教室を探す（`scheduler/repair.py`）
 
 **チェックポイント A**：pytest がすべて通る。承認すると変わり、取り消すと元に戻ることを、テストで確かめる
 
