@@ -90,6 +90,23 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     # ---- AI エージェント(spec/SPEC-ai-agent.md)
     # エージェントの設定(対象月・回答シートの ID・事務の差出人など)。app_setting は画面の設定の保存で丸ごと入れ替わるので分ける
     "agent_setting": [("setting_key", "STRING"), ("setting_value", "STRING")],
+    # 提案の受け箱。割り当て・マスターを変えるものは、人が承認したときだけ反映する
+    "agent_proposal": [
+        ("proposal_id", "STRING"), ("month", "STRING"), ("kind", "STRING"), ("source", "STRING"),
+        ("title", "STRING"), ("reason", "STRING"), ("changes_json", "STRING"), ("findings_json", "STRING"),
+        ("attachments_json", "STRING"), ("base_hash", "STRING"), ("status", "STRING"),
+        ("created_at", "STRING"), ("decided_at", "STRING"), ("snapshot_json", "STRING"),
+    ],
+    # エージェントが読んだもの(フォームの行・メール)。同じものを二度処理しないための目印
+    "agent_item": [
+        ("source", "STRING"), ("item_key", "STRING"), ("received_at", "STRING"), ("from_addr", "STRING"),
+        ("month", "STRING"), ("status", "STRING"), ("summary", "STRING"), ("detail_json", "STRING"),
+        ("proposal_id", "STRING"), ("processed_at", "STRING"),
+    ],
+    "agent_run": [
+        ("run_id", "STRING"), ("started_at", "STRING"), ("finished_at", "STRING"), ("form_rows", "INT"),
+        ("mails", "INT"), ("proposals", "INT"), ("needs_review", "INT"), ("error", "STRING"),
+    ],
     "sheet_raw": [("sheet_name", "STRING"), ("row_no", "INT"), ("cells_json", "STRING"), ("received_at", "STRING")],
 }
 

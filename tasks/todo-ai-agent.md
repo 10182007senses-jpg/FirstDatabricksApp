@@ -42,7 +42,7 @@
   - ファイル：`tools/seed_demo.py`、`tests/test_seed_demo.py`
   - 依存：なし
 
-- [ ] **T2 提案の受け箱の中身**（M）
+- [x] **T2 提案の受け箱の中身**（M）
   - 内容：
     - `agent_proposal` / `agent_item` / `agent_run` のテーブルを足す
     - `scheduler/proposal.py` を作る。中身は次のとおり
