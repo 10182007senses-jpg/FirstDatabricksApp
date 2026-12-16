@@ -69,3 +69,13 @@ def test_quickref_file_is_excel(repo):
     p = plan_proposal(repo)
     data, name = ui_chat.quickref_file(repo, p["proposal_id"])
     assert data[:2] == b"PK" and name.endswith(".xlsx")
+
+
+def test_needs_review_items_shown_and_cleared(repo):
+    from agent import form_watch
+    form_watch.watch(repo, M, demo_data.form_rows())
+    html = str(ui_chat.panel(repo, M))
+    assert "要確認が2件" in html and "臨時の相談" in html
+    for it in repo.read("agent_item", "status = ?", ["needs_review"]):
+        ui_chat.mark_reviewed(repo, it["item_key"])
+    assert "要確認が" not in str(ui_chat.panel(repo, M))

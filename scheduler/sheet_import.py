@@ -270,7 +270,8 @@ def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]
     day_cols = []
     for i, c in enumerate(head):
         m = _DAY.search(c)
-        if m and i not in (email_col, name_col):
+        # 【ご相談】の列は、見出しに日付があっても開催日の列ではない(臨時の相談)
+        if m and i not in (email_col, name_col) and "相談" not in c:
             mon, d = int(m.group(1)), int(m.group(2))
             y = year - 1 if (target == 1 and mon == 12) else year + 1 if (target == 12 and mon == 1) else year
             day_cols.append((i, date(y, mon, d)))

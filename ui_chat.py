@@ -141,12 +141,18 @@ def panel(repo: Repo, month: str, confirm_pending: str | None = None, history: l
     items = [
         dmc.Paper(dmc.Text(greeting(repo, month), size="sm"), radius="md", p="sm", bg="#f4f6fa", mb="sm"),
     ]
+    for it in repo.read("agent_item", "month = ? AND status = ?", [month, "needs_review"]):
+        items.append(dmc.Paper(dmc.Group([
+            dmc.Stack([dmc.Badge("要確認", variant="light", color="orange", radius="sm"),
+                       dmc.Text(it["summary"], size="sm")], gap=4, style={"flex": 1}),
+            dmc.Button("確認した", id={"type": "item-done", "key": it["item_key"].encode().hex()}, size="xs", variant="default"),
+        ], align="flex-end", wrap="nowrap", gap=6), withBorder=True, radius="md", p="sm", mb="sm"))
     items += [bubble(h["role"], h["content"]) for h in (history or [])]
     items += [proposal_card(p, b, confirm_pending) for p in reversed(opens)]
     if last:
         items.append(dmc.Group([
             dmc.Text(f"最後に承認:{last['title']}", size="xs", c="dimmed", style={"flex": 1}),
-            dmc.Button("取り消す", id="prop-undo", size="xs", variant="subtle", color="gray"),
+            dmc.Button("取り消す", id={"type": "prop-undo", "id": "last"}, size="xs", variant="subtle", color="gray"),
         ], gap=6, wrap="nowrap", mt="xs"))
     return items
 
@@ -198,6 +204,14 @@ def handle_undo(repo: Repo, month: str) -> tuple[str, str]:
     return f"「{p['title']}」を取り消して、承認の前に戻しました。", "teal"
 
 
+def mark_reviewed(repo: Repo, item_key: str) -> None:
+    rows = repo.read("agent_item", "item_key = ?", [item_key])
+    for r in rows:
+        r["status"] = "reviewed"
+        r["processed_at"] = proposal.now()
+    repo.replace("agent_item", rows, "item_key = ?", [item_key])
+
+
 def quickref_file(repo: Repo, proposal_id: str) -> tuple[bytes, str]:
     p = proposal.get(repo, proposal_id)
     b = repo.load(p["month"])
@@ -238,7 +252,7 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
                   Output("refresh", "data", allow_duplicate=True),
                   Input({"type": "prop-approve", "id": ALL}, "n_clicks"),
                   Input({"type": "prop-reject", "id": ALL}, "n_clicks"),
-                  Input("prop-undo", "n_clicks"),
+                  Input({"type": "prop-undo", "id": ALL}, "n_clicks"),  # ボタンがないときもあるので ALL
                   State("chat-confirm", "data"), State("year", "value"), State("month", "value"),
                   prevent_initial_call=True)
     def _act(_a, _r, _u, pending, year, month):
@@ -247,7 +261,7 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
             raise PreventUpdate
         import time
         try:
-            if trig == "prop-undo":
+            if trig["type"] == "prop-undo":
                 text, color = handle_undo(repo, month_key(year, month))
                 pending = None
             elif trig["type"] == "prop-approve":
@@ -270,6 +284,16 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
         import time
         history, created = handle_send(repo, month_key(year, month), text, history, client)
         return history, "", time.time() if created else dash.no_update
+
+    @app.callback(Output("refresh", "data", allow_duplicate=True),
+                  Input({"type": "item-done", "key": ALL}, "n_clicks"), prevent_initial_call=True)
+    def _item_done(_n):
+        trig = ctx.triggered_id
+        if trig is None or not any(t["value"] for t in ctx.triggered):
+            raise PreventUpdate
+        import time
+        mark_reviewed(repo, bytes.fromhex(trig["key"]).decode())  # ID に「.」を入れられないので16進で渡す
+        return time.time()
 
     @app.callback(Output("download", "data", allow_duplicate=True),
                   Input({"type": "prop-xlsx", "id": ALL}, "n_clicks"), prevent_initial_call=True)

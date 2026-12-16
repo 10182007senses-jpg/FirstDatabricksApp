@@ -90,7 +90,7 @@
   - ファイル：`ui_chat.py`、`app.py`、`tests/test_app_smoke.py`
   - 依存：T2
 
-- [ ] **T5 フォームの見張りと、早見表の新しい案**（M）
+- [x] **T5 フォームの見張りと、早見表の新しい案**（M）
   - 内容：
     - `agent/google_api.py`：OAuth と Sheets の `values.get`
     - `agent/form_watch.py`：

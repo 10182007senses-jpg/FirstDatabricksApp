@@ -237,7 +237,13 @@ def change_slots(repo: Repo, month: str, picks: list[tuple[date, str]]) -> dict[
     return removed
 
 
-def import_availability(repo: Repo, month: str, records: list[dict], replace: bool = True) -> tuple[int, list[str]]:
+def import_teacher_answers(repo: Repo, month: str, records: list[dict]) -> tuple[int, list[str]]:
+    """回答した講師の分だけ、対応可能日を入れ直す(ほかの講師の分は残す)。フォームの1行を取り込むときに使う。"""
+    return import_availability(repo, month, records, replace=False, per_teacher=True)
+
+
+def import_availability(repo: Repo, month: str, records: list[dict], replace: bool = True,
+                        per_teacher: bool = False) -> tuple[int, list[str]]:
     """対応可能日を取り込む。records の各行: {"name", "day", "period", "email"(任意)}。
 
     講師はメールアドレスで照合し、なければ名前で照合する(フォームの名前は自由記述で表記が揺れるため)。
@@ -258,8 +264,16 @@ def import_availability(repo: Repo, month: str, records: list[dict], replace: bo
     bad = 0
 
     respondents: set[str] = set() if replace else set(ctx.respondents)
+    cleared: set[str] = set()  # per_teacher のとき、前の答えを消した講師
 
     def find_teacher(rec) -> str | None:
+        teacher_id = _find_teacher(rec)
+        if per_teacher and teacher_id and teacher_id not in cleared:
+            cleared.add(teacher_id)
+            pairs.difference_update({p for p in pairs if p[0] == teacher_id})
+        return teacher_id
+
+    def _find_teacher(rec) -> str | None:
         email = str(rec.get("email") or "").strip().lower()
         teacher_id = by_email.get(email) if email else None
         if teacher_id is None:
