@@ -25,6 +25,7 @@ from scheduler import llm, manager, messages, models, quickref, rules, sample_da
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
 from scheduler.solver import new_id
+import ui_chat
 from theme import ACCENT, BORDER, MUTED, TABLE_STYLE, THEME
 
 # Dash 2 系で Mantine(React 18 が必要)を使うための設定
@@ -187,8 +188,11 @@ def layout():
             html.Div(id="status"),
             html.Div(id="dirty-badge"),
         ], gap="sm", wrap="nowrap"),
-        dmc.Tooltip(dmc.Text(f"保存先:{repo.db.label}", size="xs", c="dimmed", truncate="end", maw=260),
-                    label=f"保存先:{repo.db.label} / 文章生成AI:{'利用可' if llm_client.available else '未設定(定型文で動作)'}"),
+        dmc.Group([
+            dmc.Tooltip(dmc.Text(f"保存先:{repo.db.label}", size="xs", c="dimmed", truncate="end", maw=260),
+                        label=f"保存先:{repo.db.label} / 文章生成AI:{'利用可' if llm_client.available else '未設定(定型文で動作)'}"),
+            ui_chat.toggle_button(),
+        ], gap="sm", wrap="nowrap"),
     ], justify="space-between", h="100%", px="xl", wrap="nowrap")
     return dmc.MantineProvider(theme=THEME, children=dmc.AppShell([
         dmc.AppShellHeader(header, style={"borderBottom": f"1px solid {BORDER}"}),
@@ -226,10 +230,12 @@ def layout():
                 parent_style={"minHeight": 200},
             ),
         ], size="xl", py="lg")),
-    ], header={"height": 60}, padding=0))
+        ui_chat.aside(),
+    ], id="appshell", header={"height": 60}, aside=ui_chat.ASIDE_OPEN, padding=0))
 
 
 app.layout = layout
+ui_chat.register(app, repo, month_key)
 
 
 @app.callback(
@@ -1080,6 +1086,7 @@ def msg_tab(bundle):
                 dmc.Text(f"{to} 宛て", fw=500, size="sm"),
                 dmc.Badge(messages.KIND_LABEL.get(m.kind, m.kind), variant="light", color="gray", radius="sm"),
                 dmc.Badge("送信済み", variant="light", color="green", radius="sm") if m.status == "sent" else None,
+                dmc.Badge("見本(未確定)", variant="light", color="orange", radius="sm") if m.status == "preview" else None,
             ], gap="sm")),
             dmc.AccordionPanel([
                 dmc.Group([dmc.Text("件名", size="xs", c="dimmed"), dmc.Text(m.subject, id=f"msg-subject-{i}", size="sm"),
