@@ -12,7 +12,7 @@ import dash_mantine_components as dmc
 from dash import ALL, Input, Output, State, ctx, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import proposal, quickref
+from scheduler import chat, proposal, quickref
 from scheduler.data_access import Repo
 from scheduler.models import PERIOD_LABEL, WEEKDAYS
 
@@ -124,14 +124,24 @@ def proposal_card(p: dict, bundle, confirm_pending: str | None):
     ], withBorder=True, radius="md", p="sm", mb="sm", **{"aria-label": f"提案:{p['title']}"})
 
 
-def panel(repo: Repo, month: str, confirm_pending: str | None = None):
-    """チャット欄の中身。"""
+def bubble(role: str, text: str):
+    mine = role == "user"
+    body = (dmc.Text(text, size="sm", style={"whiteSpace": "pre-wrap"}) if mine
+            else dcc.Markdown(text, className="chat-md", style={"fontSize": 14}))
+    return dmc.Paper(body, radius="md", p="sm", mb="sm",
+                     bg="#e7f0ff" if mine else "#f4f6fa", ml=40 if mine else 0, mr=0 if mine else 20,
+                     **{"aria-label": "あなた" if mine else "AI"})
+
+
+def panel(repo: Repo, month: str, confirm_pending: str | None = None, history: list[dict] | None = None):
+    """チャット欄の中身。挨拶 → 会話 → 未処理の提案カード → 取り消し の順。"""
     b = repo.load(month)
     opens = proposal.list_proposals(repo, month, proposal.OPEN)
     last = proposal.last_approved(repo, month)
     items = [
         dmc.Paper(dmc.Text(greeting(repo, month), size="sm"), radius="md", p="sm", bg="#f4f6fa", mb="sm"),
     ]
+    items += [bubble(h["role"], h["content"]) for h in (history or [])]
     items += [proposal_card(p, b, confirm_pending) for p in reversed(opens)]
     if last:
         items.append(dmc.Group([
@@ -144,13 +154,14 @@ def panel(repo: Repo, month: str, confirm_pending: str | None = None):
 def aside():
     return dmc.AppShellAside([
         dcc.Store(id="chat-confirm"),  # 2回目の承認を待っている提案
+        dcc.Store(id="chat-history", data=[]),  # 会話(画面の中だけ。DB には残さない)
         dmc.Text("AI アシスタント", fw=600, mb="sm"),
         html.Div(id="chat-notice"),
         dmc.ScrollArea(html.Div(id="chat-panel"), style={"flex": 1}, type="auto"),
         dmc.Group([
-            dmc.Textarea(id="chat-input", placeholder="AI との会話は準備中です", disabled=True, autosize=True,
+            dmc.Textarea(id="chat-input", placeholder="例:1/10 の午前を〇〇先生に変えて", autosize=True,
                          minRows=1, maxRows=4, style={"flex": 1}, **{"aria-label": "AI への質問"}),
-            dmc.Button("送る", id="chat-send", size="sm", disabled=True),
+            dmc.Button("送る", id="chat-send", size="sm"),
         ], gap=6, mt="sm", align="flex-end", wrap="nowrap"),
     ], p="md", style={"display": "flex", "flexDirection": "column", "borderLeft": "1px solid #e9ecef"})
 
@@ -194,19 +205,32 @@ def quickref_file(repo: Repo, proposal_id: str) -> tuple[bytes, str]:
     return quickref.build_quickref(plan, c2), f"早見表の案_{p['month']}.xlsx"
 
 
+HISTORY_LIMIT = 12  # AI に送る会話の数(古いものから落とす)
+
+
+def handle_send(repo: Repo, month: str, text: str, history: list[dict], client) -> tuple[list[dict], int]:
+    """(新しい会話, 作った提案の数) を返す。"""
+    text = (text or "").strip()
+    if not text:
+        return history, 0
+    history = list(history or []) + [{"role": "user", "content": text}]
+    out = chat.ask(repo, month, history[-HISTORY_LIMIT:], client)
+    return history + [{"role": "assistant", "content": out["text"]}], len(out["created"])
+
+
 def note(text: str, color: str):
     return dmc.Alert(text, color=color, variant="light", radius="md", mb="sm", withCloseButton=True)
 
 
-def register(app: dash.Dash, repo: Repo, month_key) -> None:
-    """コールバックを登録する。month_key(year, month) → "YYYY-MM"。"""
+def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
+    """コールバックを登録する。month_key(year, month) → "YYYY-MM"。client は llm.LLMClient。"""
 
     @app.callback(Output("chat-panel", "children"),
                   Input("year", "value"), Input("month", "value"), Input("refresh", "data"),
-                  Input("chat-confirm", "data"))
-    def _render(year, month, _r, pending):
+                  Input("chat-confirm", "data"), Input("chat-history", "data"))
+    def _render(year, month, _r, pending, history):
         try:
-            return panel(repo, month_key(year, month), pending)
+            return panel(repo, month_key(year, month), pending, history)
         except Exception as exc:  # 画面全体を止めない
             return note(f"提案を読み込めませんでした:{exc}", "orange")
 
@@ -234,6 +258,18 @@ def register(app: dash.Dash, repo: Repo, month_key) -> None:
         except proposal.ProposalError as exc:
             return note(str(exc), "orange"), None, time.time()
         return note(text, color), pending, time.time()
+
+    @app.callback(Output("chat-history", "data"), Output("chat-input", "value"),
+                  Output("refresh", "data", allow_duplicate=True),
+                  Input("chat-send", "n_clicks"), State("chat-input", "value"), State("chat-history", "data"),
+                  State("year", "value"), State("month", "value"), prevent_initial_call=True,
+                  running=[(Output("chat-send", "loading"), True, False)])
+    def _send(_n, text, history, year, month):
+        if not (text or "").strip():
+            raise PreventUpdate
+        import time
+        history, created = handle_send(repo, month_key(year, month), text, history, client)
+        return history, "", time.time() if created else dash.no_update
 
     @app.callback(Output("download", "data", allow_duplicate=True),
                   Input({"type": "prop-xlsx", "id": ALL}, "n_clicks"), prevent_initial_call=True)

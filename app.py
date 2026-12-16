@@ -235,7 +235,7 @@ def layout():
 
 
 app.layout = layout
-ui_chat.register(app, repo, month_key)
+ui_chat.register(app, repo, month_key, llm_client)
 
 
 @app.callback(
