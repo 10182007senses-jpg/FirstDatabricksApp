@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import logging
 import os
 import sys
@@ -21,9 +22,13 @@ log = logging.getLogger("agent")
 PRODUCTION_SCHEMA = "trial_class_scheduler"
 
 
-def run_once(repo, read_sheet) -> dict:
-    """read_sheet(sheet_id) → 行のリスト。戻り値は agent_run に書いた1行。"""
-    from agent import form_watch
+def run_once(repo, read_sheet, mailbox=None, client=None) -> dict:
+    """read_sheet(sheet_id) → 行のリスト。mailbox はメールを読むもの(なければメールは見ない)、
+    client はメールを読む AI。戻り値は agent_run に書いた1行。
+
+    フォームとメールは別々に動かす(片方が失敗しても、もう片方は進める)。失敗は error にまとめて残す。
+    """
+    from agent import form_watch, mail_watch
     from scheduler import proposal
     from scheduler.solver import new_id
 
@@ -32,22 +37,51 @@ def run_once(repo, read_sheet) -> dict:
     sheet_id = settings.get("agent_form_sheet_id", "")
     rec = {"run_id": new_id(), "started_at": proposal.now(), "finished_at": None, "form_rows": 0, "mails": 0,
            "proposals": 0, "needs_review": 0, "error": None}
-    try:
-        if not month:
-            raise RuntimeError("対象月(agent_month)が設定されていません")
-        if sheet_id:
+    errors = []
+    if not month:
+        errors.append("対象月(agent_month)が設定されていません")
+    if month and sheet_id:
+        try:
             result = form_watch.watch(repo, month, read_sheet(sheet_id))
             rec["form_rows"] = result["rows"]
             rec["needs_review"] += result["needs_review"]
             rec["proposals"] += 1 if result["proposal"] else 0
             for n in result["notes"]:
                 log.info("フォーム: %s", n)
-    except Exception as exc:  # 記録を残してから、Job を失敗にする
-        log.exception("エージェントの実行に失敗しました")
-        rec["error"] = str(exc)[:1000]
+        except Exception as exc:  # 記録を残してから、Job を失敗にする
+            log.exception("フォームの見張りに失敗しました")
+            errors.append(f"フォーム: {exc}")
+    if month and mailbox is not None:
+        try:
+            result = mail_watch.watch(repo, month, mailbox, client)
+            rec["mails"] = result["mails"]
+            rec["needs_review"] += result["needs_review"]
+            rec["proposals"] += result["proposals"]
+        except Exception as exc:
+            log.exception("メールの見張りに失敗しました")
+            errors.append(f"メール: {exc}")
+    rec["error"] = " / ".join(errors)[:1000] or None
     rec["finished_at"] = proposal.now()
     repo.insert("agent_run", [rec])
     return rec
+
+
+class FakeMailbox:
+    """受信箱の代わり(テストと手元で試すとき)。mails は {id, from, subject, body} の並び(新しい順)。"""
+
+    def __init__(self, mails: list[dict]):
+        self.mails = {m["id"]: m for m in mails}
+
+    @classmethod
+    def from_file(cls, path: str) -> "FakeMailbox":
+        with open(path, encoding="utf-8") as f:
+            return cls(json.load(f))
+
+    def list_messages(self, query: str = "", max_results: int = 20) -> list[str]:
+        return list(self.mails)[:max_results]
+
+    def get_message(self, message_id: str) -> dict:
+        return dict(self.mails[message_id])
 
 
 def main(argv=None) -> int:
@@ -58,6 +92,10 @@ def main(argv=None) -> int:
     ap.add_argument("--schema", default="kumit_demo")
     ap.add_argument("--root", help="リポジトリの一番上のフォルダ(Job がこのファイルを直接動かすとき。"
                                     "サーバーレスでは __file__ がないので引数で渡す)")
+    ap.add_argument("--fake-mail", help="受信箱の代わりに読む JSON(メールの一覧。手元で試すとき)")
+    ap.add_argument("--no-mail", action="store_true", help="メールは見ない")
+    ap.add_argument("--mail-endpoint", default=os.getenv("MAIL_ENDPOINT", "databricks-qwen35-122b-a10b"),
+                    help="メールを読む AI のエンドポイント")
     ap.add_argument("--fake-sheet", help="回答シートの代わりに読む CSV(手元で試すとき)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
@@ -79,17 +117,22 @@ def main(argv=None) -> int:
 
     repo = Repo()
     repo.init_schema()
+    google = None
+    if not (args.fake_sheet and (args.fake_mail or args.no_mail)):
+        from agent.google_api import GoogleClient
+
+        google = GoogleClient.from_secrets()
     if args.fake_sheet:
         def read_sheet(_sheet_id):
             with open(args.fake_sheet, encoding="utf-8") as f:
                 return list(csv.reader(f))
     else:
-        from agent.google_api import GoogleClient
-
-        google = GoogleClient.from_secrets()
         read_sheet = google.sheet_values
-    rec = run_once(repo, read_sheet)
-    print(f"回答 {rec['form_rows']}行・提案 {rec['proposals']}件・要確認 {rec['needs_review']}件"
+    mailbox = None if args.no_mail else (FakeMailbox.from_file(args.fake_mail) if args.fake_mail else google)
+    from scheduler.llm import LLMClient
+
+    rec = run_once(repo, read_sheet, mailbox, LLMClient(endpoint=args.mail_endpoint))
+    print(f"回答 {rec['form_rows']}行・メール {rec['mails']}通・提案 {rec['proposals']}件・要確認 {rec['needs_review']}件"
           + (f"・失敗: {rec['error']}" if rec["error"] else ""))
     return 1 if rec["error"] else 0
 

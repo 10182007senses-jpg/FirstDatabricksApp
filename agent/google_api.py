@@ -6,12 +6,16 @@
 from __future__ import annotations
 
 import base64
+import email.utils
+import html
+import re
 import urllib.parse
 
 import requests
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}/values/{range}"
+GMAIL_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 SECRET_SCOPE = "kumit-gmail"
 
 
@@ -54,3 +58,46 @@ class GoogleClient:
         if resp.status_code != 200:
             raise GoogleError(f"回答シートを読めませんでした({resp.status_code}): {resp.text[:200]}")
         return resp.json().get("values", [])
+
+    def list_messages(self, query: str = "in:inbox newer_than:14d", max_results: int = 20) -> list[str]:
+        """条件に合うメールの ID を、新しい順に返す。"""
+        resp = self.http.get(GMAIL_URL, params={"q": query, "maxResults": max_results},
+                             headers={"Authorization": f"Bearer {self.token()}"}, timeout=30)
+        if resp.status_code != 200:
+            raise GoogleError(f"メールの一覧を読めませんでした({resp.status_code}): {resp.text[:200]}")
+        return [m["id"] for m in resp.json().get("messages", [])]
+
+    def get_message(self, message_id: str) -> dict:
+        """1通を {id, from, subject, date, body} にして返す。"""
+        resp = self.http.get(f"{GMAIL_URL}/{urllib.parse.quote(message_id)}", params={"format": "full"},
+                             headers={"Authorization": f"Bearer {self.token()}"}, timeout=30)
+        if resp.status_code != 200:
+            raise GoogleError(f"メールを読めませんでした({resp.status_code}): {resp.text[:200]}")
+        return parse_message(resp.json())
+
+
+def _b64(data: str) -> str:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", errors="replace")
+
+
+def _parts(payload: dict):
+    yield payload
+    for p in payload.get("parts", []) or []:
+        yield from _parts(p)
+
+
+def parse_message(raw: dict) -> dict:
+    """Gmail API の format=full の形から、差出人・件名・本文(テキスト)を取り出す。"""
+    payload = raw.get("payload", {})
+    headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
+    plain = [p for p in _parts(payload) if p.get("mimeType") == "text/plain" and p.get("body", {}).get("data")]
+    if plain:
+        body = "\n".join(_b64(p["body"]["data"]) for p in plain)
+    else:  # HTML しかないメールは、タグを外して読む
+        htmls = [p for p in _parts(payload) if p.get("mimeType") == "text/html" and p.get("body", {}).get("data")]
+        text = "\n".join(_b64(p["body"]["data"]) for p in htmls)
+        text = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", text)
+        body = html.unescape(re.sub(r"<[^>]+>", "", text))
+    return {"id": raw.get("id", ""), "from": email.utils.parseaddr(headers.get("from", ""))[1].lower(),
+            "subject": headers.get("subject", ""), "date": headers.get("date", ""),
+            "body": body.replace("\r\n", "\n")}

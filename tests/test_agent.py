@@ -1,5 +1,6 @@
 """エージェント(フォームの見張り)のテスト。回答シートは偽物。"""
 import csv
+import json
 
 import pytest
 
@@ -89,7 +90,7 @@ def test_cli_with_fake_sheet(tmp_path, monkeypatch):
     demo_data.seed(r, form_sheet_id="fake")
     sheet = tmp_path / "form.csv"
     sheet.write_text(demo_data.form_csv(), encoding="utf-8")
-    assert run.main(["--sqlite", str(db), "--fake-sheet", str(sheet)]) == 0
+    assert run.main(["--sqlite", str(db), "--fake-sheet", str(sheet), "--no-mail"]) == 0
     assert len(proposal.list_proposals(Repo(SqliteBackend(str(db))), M, proposal.OPEN)) == 1
 
 
@@ -107,3 +108,140 @@ def test_reads_english_sheet_with_timestamp(repo):
     assert out["needs_review"] == 2
     items = repo.read("agent_item", "status != ?", ["needs_review"])
     assert all("@example.com#" in i["item_key"] for i in items)
+
+
+# ---------------------------------------------------------------- メール(T7)
+
+from agent import google_api, mail_watch  # noqa: E402
+from scheduler.llm import LLMClient  # noqa: E402
+
+OFFICE = "office@example.com"
+
+
+def office_repo(repo):
+    """事務のアドレスを登録し、フォームの案を承認して割り当てがある状態にする。"""
+    repo.save_agent_settings({"agent_mail_senders": OFFICE})
+    form_watch.watch(repo, M, demo_data.form_rows())
+    proposal.approve(repo, opens(repo)[0]["proposal_id"], confirm_findings=True)
+    return repo
+
+
+def busy_slot(repo):
+    """割り当てがある枠と、その教室(移し先を探す場面を作る)。"""
+    a = repo.load(M).assignments[0]
+    return a.slot_id, a.room_id, a.assignment_id
+
+
+def ai_says(data, seen=None):
+    def transport(system, user):
+        if seen is not None:
+            seen.append((system, user))
+        return data if isinstance(data, str) else "```json\n" + json.dumps(data, ensure_ascii=False) + "\n```"
+    return LLMClient(transport=transport)
+
+
+def mail(mid, sender, body, subject="教室の使用について"):
+    return {"id": mid, "from": sender, "subject": subject, "body": body}
+
+
+def test_office_mail_makes_room_block_proposal(repo):
+    office_repo(repo)
+    slot, room, aid = busy_slot(repo)
+    b = repo.load(M)
+    day, period = slot[:10], slot[11:].lower()
+    seen = []
+    client = ai_says({"kind": "room_block", "unclear": "",
+                      "items": [{"day": day, "periods": [period], "room": b.ctx.room_name(room) + "教室",
+                                 "reason": "保護者説明会"}]}, seen)
+    teacher = next(iter(b.ctx.teachers.values())).name
+    box = run.FakeMailbox([mail("m1", OFFICE, f"{teacher}先生にも伝えてください。\n\n> 前のメール\n> 引用")])
+    out = mail_watch.watch(repo, M, box, client)
+    assert out == {"mails": 1, "proposals": 1, "needs_review": 0}
+    p = [p for p in opens(repo) if p["source"] == "mail"][0]
+    ops = [c["op"] for c in p["changes"]]
+    assert ops[0] == "add_room_block" and "set_assignment" in ops  # 使えない教室 + 割り当ての移し先
+    moved = [c for c in p["changes"] if c["op"] == "set_assignment"][0]
+    assert moved["assignment_id"] == aid
+    # AI には先生の名前を渡さない。引用も渡さない
+    system, user = seen[0]
+    assert teacher not in user and "講師" in user and "引用" not in user
+    # 承認すると、教室が使えなくなり、割り当てが移る
+    proposal.approve(repo, p["proposal_id"], confirm_findings=True)
+    after = repo.load(M)
+    assert (room, slot) in after.ctx.room_blocks
+    assert all(not (a.room_id == room and a.slot_id == slot) for a in after.assignments)
+
+
+def test_same_mail_is_read_once(repo):
+    office_repo(repo)
+    slot, room, _ = busy_slot(repo)
+    data = {"kind": "room_block", "items": [{"day": slot[:10], "periods": ["am", "pm"],
+                                             "room": repo.load(M).ctx.room_name(room), "reason": "工事"}]}
+    box = run.FakeMailbox([mail("m1", OFFICE, "終日使えません")])
+    mail_watch.watch(repo, M, box, ai_says(data))
+    assert mail_watch.watch(repo, M, box, ai_says(data)) == {"mails": 0, "proposals": 0, "needs_review": 0}
+
+
+def test_unknown_sender_is_not_read(repo):
+    office_repo(repo)
+    seen = []
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("x", "stranger@example.com", "501 使えません")]),
+                           ai_says({"kind": "other", "items": []}, seen))
+    assert out == {"mails": 1, "proposals": 0, "needs_review": 0}
+    assert not seen  # AI にも渡さない
+    assert repo.read("agent_item", "item_key = ?", ["x"])[0]["status"] == "ignored"
+
+
+@pytest.mark.parametrize("answer", [
+    "すみません、読めませんでした",  # JSON でない
+    '{"kind": "room_block", "items": [', # 壊れた JSON
+    {"kind": "room_block", "items": [{"day": "2027-01-10", "periods": ["am"], "room": "999", "reason": ""}]},
+    {"kind": "room_block", "items": [{"day": "2027-03-07", "periods": ["am"], "room": "501", "reason": ""}]},
+    {"kind": "room_block", "items": [], "unclear": "日付が書かれていない"},
+    {"kind": "other", "items": []},
+])
+def test_unreadable_mail_needs_review(repo, answer):
+    office_repo(repo)
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("m1", OFFICE, "教室の件")]), ai_says(answer))
+    assert out == {"mails": 1, "proposals": 0, "needs_review": 1}
+    assert not [p for p in opens(repo) if p["source"] == "mail"]
+
+
+def test_teacher_mail_is_left_for_later(repo):
+    office_repo(repo)
+    t = next(t for t in repo.load(M).ctx.teachers.values() if t.email)
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "1/17 行けません")]), ai_says("{}"))
+    assert out["mails"] == 0 and not repo.read("agent_item", "item_key = ?", ["t1"])
+
+
+def test_strip_quotes():
+    text = "1/24 の午後は使えません。\n\n2027年1月10日(日) 12:00 事務 <a@b.jp>:\n> 前の話\n"
+    assert mail_watch.strip_quotes(text) == "1/24 の午後は使えません。"
+    assert mail_watch.strip_quotes("本文\nOn Sun, Jan 10, 2027 at 9:00 AM X <a@b> wrote:\n> q") == "本文"
+    assert mail_watch.strip_quotes("本文\n> 引用\n続き") == "本文\n続き"
+
+
+def test_parse_gmail_message():
+    import base64
+    enc = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")  # noqa: E731
+    raw = {"id": "abc", "payload": {
+        "headers": [{"name": "From", "value": "事務 <Office@Example.com>"}, {"name": "Subject", "value": "件名"},
+                    {"name": "Date", "value": "Sun, 10 Jan 2027 09:00:00 +0900"}],
+        "mimeType": "multipart/alternative",
+        "parts": [{"mimeType": "text/plain", "body": {"data": enc("本文です\r\n2行目")}},
+                  {"mimeType": "text/html", "body": {"data": enc("<p>本文です</p>")}}]}}
+    m = google_api.parse_message(raw)
+    assert m == {"id": "abc", "from": "office@example.com", "subject": "件名",
+                 "date": "Sun, 10 Jan 2027 09:00:00 +0900", "body": "本文です\n2行目"}
+
+
+def test_run_once_counts_mail_and_keeps_going(repo):
+    office_repo(repo)
+
+    class Broken:
+        def list_messages(self, *a):
+            raise RuntimeError("Gmail に届かない")
+
+    rec = run.run_once(repo, lambda _id: demo_data.form_rows(), Broken(), ai_says("{}"))
+    assert "メール" in rec["error"]
+    assert rec["form_rows"] == 0  # フォームは動いた(新しい行がないだけ)
