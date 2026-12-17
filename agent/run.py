@@ -17,9 +17,6 @@ import logging
 import os
 import sys
 
-# Job はこのファイルを直接動かすので、リポジトリの一番上を import の探し先に足す
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
 log = logging.getLogger("agent")
 PRODUCTION_SCHEMA = "trial_class_scheduler"
 
@@ -59,9 +56,13 @@ def main(argv=None) -> int:
     ap.add_argument("--warehouse", help="SQL ウェアハウスの ID")
     ap.add_argument("--catalog", default="workspace")
     ap.add_argument("--schema", default="kumit_demo")
+    ap.add_argument("--root", help="リポジトリの一番上のフォルダ(Job がこのファイルを直接動かすとき。"
+                                    "サーバーレスでは __file__ がないので引数で渡す)")
     ap.add_argument("--fake-sheet", help="回答シートの代わりに読む CSV(手元で試すとき)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
+    if args.root:
+        sys.path.insert(0, args.root)
 
     if args.sqlite:
         os.environ["LOCAL_DB_PATH"] = args.sqlite

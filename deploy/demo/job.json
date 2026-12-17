@@ -6,7 +6,7 @@
       "task_key": "watch",
       "spark_python_task": {
         "python_file": "__ROOT__/agent/run.py",
-        "parameters": ["--warehouse", "__WAREHOUSE__", "--schema", "kumit_demo"]
+        "parameters": ["--root", "__ROOT__", "--warehouse", "__WAREHOUSE__", "--schema", "kumit_demo"]
       },
       "environment_key": "default"
     }
