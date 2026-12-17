@@ -27,3 +27,27 @@ body { background: #fafafa; }
 .chat-md ul, .chat-md ol { margin: 4px 0; padding-left: 20px; }
 .chat-md table { border-collapse: collapse; font-size: 13px; margin: 4px 0; }
 .chat-md th, .chat-md td { border: 1px solid #dee2e6; padding: 2px 6px; }
+
+/* チャット欄の左の境目(ドラッグで幅を変える) */
+.aside-resizer {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 10;
+}
+.aside-resizer:hover,
+.aside-resizing .aside-resizer {
+  background: rgba(34, 139, 230, 0.35);
+}
+/* ドラッグ中は文字が選ばれないように、幅の変化のアニメーションも止める */
+.aside-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+.aside-resizing .mantine-AppShell-aside,
+.aside-resizing .mantine-AppShell-main {
+  transition: none !important;
+}

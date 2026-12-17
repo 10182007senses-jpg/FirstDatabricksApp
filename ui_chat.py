@@ -16,7 +16,8 @@ from scheduler import chat, proposal, quickref
 from scheduler.data_access import Repo
 from scheduler.models import PERIOD_LABEL, WEEKDAYS
 
-WIDTH = 380
+WIDTH = 380  # チャット欄の幅の初期値。境目をドラッグすると変えられる(assets/aside_resize.js)
+MIN_WIDTH, MAX_WIDTH = 280, 900
 SOURCE_LABEL = {"form": "フォーム", "mail": "メール", "chat": "チャット"}
 KIND_LABEL = {"new_plan": "早見表の案", "change": "変更の提案", "user_change": "頼まれた変更", "master": "マスター登録"}
 MASTER_LABEL = {"teacher": "講師", "course": "授業", "room": "教室", "teacher_course": "講師の担当"}
@@ -159,6 +160,9 @@ def panel(repo: Repo, month: str, confirm_pending: str | None = None, history: l
 
 def aside():
     return dmc.AppShellAside([
+        # 左の境目。ドラッグで幅を変え、ダブルクリックで元の幅に戻す
+        html.Div(className="aside-resizer", title="ドラッグで幅を変える(ダブルクリックで元に戻す)"),
+        dcc.Store(id="aside-width", storage_type="local"),  # 変えた幅をブラウザに覚えておく
         dcc.Store(id="chat-confirm"),  # 2回目の承認を待っている提案
         dcc.Store(id="chat-history", data=[]),  # 会話(画面の中だけ。DB には残さない)
         dmc.Text("AI アシスタント", fw=600, mb="sm"),
@@ -177,8 +181,16 @@ def toggle_button():
     return dmc.Button("AI アシスタントをたたむ", id="chat-toggle", size="xs", variant="subtle", color="gray")
 
 
-ASIDE_OPEN = {"width": WIDTH, "breakpoint": "sm", "collapsed": {"desktop": False, "mobile": True}}
-ASIDE_CLOSED = {"width": WIDTH, "breakpoint": "sm", "collapsed": {"desktop": True, "mobile": True}}
+def aside_config(width=WIDTH, closed: bool = False) -> dict:
+    try:
+        width = min(MAX_WIDTH, max(MIN_WIDTH, int(width)))
+    except (TypeError, ValueError):
+        width = WIDTH
+    return {"width": width, "breakpoint": "sm", "collapsed": {"desktop": closed, "mobile": True}}
+
+
+ASIDE_OPEN = aside_config()
+ASIDE_CLOSED = aside_config(closed=True)
 
 
 # ---------------------------------------------------------------- 操作
@@ -305,7 +317,10 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
         return dcc.send_bytes(data, name)
 
     @app.callback(Output("appshell", "aside"), Output("chat-toggle", "children"),
-                  Input("chat-toggle", "n_clicks"), State("appshell", "aside"), prevent_initial_call=True)
-    def _toggle(_n, current):
+                  Input("chat-toggle", "n_clicks"), Input("aside-width", "data"), State("appshell", "aside"))
+    def _toggle(_n, width, current):
         closed = bool((current or {}).get("collapsed", {}).get("desktop"))
-        return (ASIDE_OPEN, "AI アシスタントをたたむ") if closed else (ASIDE_CLOSED, "AI アシスタントを開く")
+        if ctx.triggered_id == "chat-toggle":
+            closed = not closed
+        label = "AI アシスタントを開く" if closed else "AI アシスタントをたたむ"
+        return aside_config(width or WIDTH, closed), label

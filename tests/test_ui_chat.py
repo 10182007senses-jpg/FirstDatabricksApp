@@ -79,3 +79,11 @@ def test_needs_review_items_shown_and_cleared(repo):
     for it in repo.read("agent_item", "status = ?", ["needs_review"]):
         ui_chat.mark_reviewed(repo, it["item_key"])
     assert "要確認が" not in str(ui_chat.panel(repo, M))
+
+
+def test_aside_width_is_clamped():
+    assert ui_chat.aside_config(500)["width"] == 500
+    assert ui_chat.aside_config(50)["width"] == ui_chat.MIN_WIDTH
+    assert ui_chat.aside_config(5000)["width"] == ui_chat.MAX_WIDTH
+    assert ui_chat.aside_config("x")["width"] == ui_chat.WIDTH
+    assert ui_chat.aside_config(closed=True)["collapsed"]["desktop"] is True
