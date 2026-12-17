@@ -1,0 +1,13 @@
+# デモ用アプリ kumit-demo の設定。tools/deploy_demo.sh が、本番の app.yaml の代わりに置く
+command: ["python", "app.py"]
+env:
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql-warehouse        # アプリのリソース:SQL ウェアハウス(Can use)
+  - name: SERVING_ENDPOINT
+    valueFrom: serving-endpoint     # アプリのリソース:モデルサービングエンドポイント(Can query)
+  - name: CHAT_ENDPOINT
+    value: databricks-qwen35-122b-a10b
+  - name: APP_CATALOG
+    value: workspace
+  - name: APP_SCHEMA
+    value: kumit_demo

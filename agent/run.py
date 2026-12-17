@@ -17,6 +17,9 @@ import logging
 import os
 import sys
 
+# Job はこのファイルを直接動かすので、リポジトリの一番上を import の探し先に足す
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 log = logging.getLogger("agent")
 PRODUCTION_SCHEMA = "trial_class_scheduler"
 
