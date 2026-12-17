@@ -54,6 +54,7 @@ def run_once(repo, read_sheet, mailbox=None, client=None) -> dict:
     if month and mailbox is not None:
         try:
             result = mail_watch.watch(repo, month, mailbox, client)
+            errors += [f"メール: {e}" for e in result.get("errors", [])[:3]]
             rec["mails"] = result["mails"]
             rec["needs_review"] += result["needs_review"]
             rec["proposals"] += result["proposals"]

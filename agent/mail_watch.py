@@ -14,6 +14,7 @@ AI は提案を作るための読み取りをするだけで、割り当ても�
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from datetime import date
@@ -21,6 +22,8 @@ from datetime import date
 from scheduler import proposal, repair
 from scheduler.data_access import Repo
 from scheduler.models import PERIOD_LABEL, format_day
+
+log = logging.getLogger(__name__)
 
 SOURCE = "mail"
 QUERY = "in:inbox newer_than:14d"
@@ -78,18 +81,20 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+|教室$|号室$|室$", "", s)
 
 
-def parse_json(text: str | None) -> dict | None:
-    """AI の返事から JSON を取り出す(``` で囲んでいても読む)。読めなければ None。"""
-    if not text:
+def parse_json(text) -> dict | None:
+    """AI の返事から JSON(オブジェクト)を取り出す。前後に説明や ``` が付いていても、
+    最初に読めた {...} を使う。読めなければ None。"""
+    if not isinstance(text, str) or not text:
         return None
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        return None
-    try:
-        data = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            data, _ = dec.raw_decode(text, m.start())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
 
 
 def sender_kind(ctx, settings: dict, addr: str) -> str | None:
@@ -299,32 +304,54 @@ def handle_mail(repo: Repo, month: str, mail: dict, client, sender_tid: str | No
 def watch(repo: Repo, month: str, mailbox, client) -> dict:
     """mailbox は list_messages(query, max_results) と get_message(id) を持つもの(GoogleClient か偽物)。
 
-    戻り値: {"mails": 読んだ数, "proposals": 作った提案の数, "needs_review": 要確認の数}
+    1通ずつ別々に処理する(1通で失敗しても、ほかのメールは読む)。
+    - 取り出しに失敗したメール:記録しない。次の回に読み直す(Gmail の一時的な不調に備える)
+    - 読み取りの途中で想定外の例外が出たメール:要確認として記録する(毎回同じメールで止まらないように)
+
+    戻り値: {"mails": 読んだ数, "proposals": 作った提案の数, "needs_review": 要確認の数, "errors": [失敗の説明]}
     """
-    out = {"mails": 0, "proposals": 0, "needs_review": 0}
+    out = {"mails": 0, "proposals": 0, "needs_review": 0, "errors": []}
     seen = {r["item_key"] for r in repo.read("agent_item", "source = ?", [SOURCE])}
     settings = repo.agent_settings()
     for mid in mailbox.list_messages(QUERY, MAX_MAILS):
-        if mid in seen:
+        if not mid or mid in seen:
             continue
-        mail = mailbox.get_message(mid)
-        ctx = repo.load(month).ctx
-        kind = sender_kind(ctx, settings, mail.get("from", ""))
-        if kind:
-            addr = (mail.get("from") or "").lower()
-            sender_tid = None if kind == "office" else next(
-                t for t, x in ctx.teachers.items() if (x.email or "").lower() == addr)
-            r = handle_mail(repo, month, mail, client, sender_tid)
-        else:
-            r = {"status": "ignored", "detail": {"subject": mail.get("subject", "")}, "proposals": [],
-                 "summary": "対象外の差出人のメールなので読みませんでした"}
+        seen.add(mid)
+        try:
+            mail = mailbox.get_message(mid) or {}
+        except Exception as exc:
+            log.warning("メール %s を取り出せませんでした: %s", mid, exc)
+            out["errors"].append(f"メール {mid} を取り出せませんでした: {exc}")
+            continue
+        mail = {k: ("" if v is None else v) for k, v in mail.items()}
+        try:
+            r = read_one(repo, month, mail, settings, client)
+        except Exception as exc:  # 想定外。要確認にして先へ進む
+            log.exception("メール %s の読み取りで想定外のエラー", mid)
+            r = {"status": "needs_review", "proposals": [], "detail": {"subject": str(mail.get("subject", "")),
+                                                                         "error": repr(exc)[:500]},
+                 "summary": f"メール「{str(mail.get('subject', ''))[:60]}」の読み取り中にエラーが出ました。"
+                            "中身を確かめてください"}
         out["mails"] += 1
         out["proposals"] += len(r["proposals"])
         out["needs_review"] += 1 if r["status"] == "needs_review" else 0
         repo.insert("agent_item", [{
-            "source": SOURCE, "item_key": mid, "received_at": mail.get("date", ""), "from_addr": mail.get("from", ""),
-            "month": month, "status": r["status"], "summary": r["summary"],
-            "detail_json": json.dumps(r["detail"], ensure_ascii=False, default=str),
+            "source": SOURCE, "item_key": mid, "received_at": str(mail.get("date", ""))[:100],
+            "from_addr": str(mail.get("from", ""))[:200], "month": month, "status": r["status"],
+            "summary": r["summary"][:1000], "detail_json": json.dumps(r["detail"], ensure_ascii=False, default=str),
             "proposal_id": r["proposals"][0]["proposal_id"] if r["proposals"] else None,
             "processed_at": proposal.now()}])
     return out
+
+
+def read_one(repo: Repo, month: str, mail: dict, settings: dict, client) -> dict:
+    """1通を、差出人で読むかどうか決めてから読む。"""
+    ctx = repo.load(month).ctx
+    addr = str(mail.get("from", "")).strip().lower()
+    kind = sender_kind(ctx, settings, addr)
+    if not kind:
+        return {"status": "ignored", "detail": {"subject": str(mail.get("subject", ""))}, "proposals": [],
+                "summary": "対象外の差出人のメールなので読みませんでした"}
+    sender_tid = None if kind == "office" else next(
+        t for t, x in ctx.teachers.items() if (x.email or "").lower() == addr)
+    return handle_mail(repo, month, mail, client, sender_tid)

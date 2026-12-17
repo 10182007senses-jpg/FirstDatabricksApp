@@ -132,6 +132,12 @@ def busy_slot(repo):
     return a.slot_id, a.room_id, a.assignment_id
 
 
+def counts(out):
+    """watch の戻り値のうち、数だけ(errors は別に確かめる)。"""
+    assert out.pop("errors", []) == []
+    return out
+
+
 def ai_says(data, seen=None):
     def transport(system, user):
         if seen is not None:
@@ -156,7 +162,7 @@ def test_office_mail_makes_room_block_proposal(repo):
     teacher = next(iter(b.ctx.teachers.values())).name
     box = run.FakeMailbox([mail("m1", OFFICE, f"{teacher}先生にも伝えてください。\n\n> 前のメール\n> 引用")])
     out = mail_watch.watch(repo, M, box, client)
-    assert out == {"mails": 1, "proposals": 1, "needs_review": 0}
+    assert counts(out) == {"mails": 1, "proposals": 1, "needs_review": 0}
     p = [p for p in opens(repo) if p["source"] == "mail"][0]
     ops = [c["op"] for c in p["changes"]]
     assert ops[0] == "add_room_block" and "set_assignment" in ops  # 使えない教室 + 割り当ての移し先
@@ -179,7 +185,7 @@ def test_same_mail_is_read_once(repo):
                                              "room": repo.load(M).ctx.room_name(room), "reason": "工事"}]}
     box = run.FakeMailbox([mail("m1", OFFICE, "終日使えません")])
     mail_watch.watch(repo, M, box, ai_says(data))
-    assert mail_watch.watch(repo, M, box, ai_says(data)) == {"mails": 0, "proposals": 0, "needs_review": 0}
+    assert counts(mail_watch.watch(repo, M, box, ai_says(data))) == {"mails": 0, "proposals": 0, "needs_review": 0}
 
 
 def test_unknown_sender_is_not_read(repo):
@@ -187,7 +193,7 @@ def test_unknown_sender_is_not_read(repo):
     seen = []
     out = mail_watch.watch(repo, M, run.FakeMailbox([mail("x", "stranger@example.com", "501 使えません")]),
                            ai_says({"kind": "other", "items": []}, seen))
-    assert out == {"mails": 1, "proposals": 0, "needs_review": 0}
+    assert counts(out) == {"mails": 1, "proposals": 0, "needs_review": 0}
     assert not seen  # AI にも渡さない
     assert repo.read("agent_item", "item_key = ?", ["x"])[0]["status"] == "ignored"
 
@@ -203,7 +209,7 @@ def test_unknown_sender_is_not_read(repo):
 def test_unreadable_mail_needs_review(repo, answer):
     office_repo(repo)
     out = mail_watch.watch(repo, M, run.FakeMailbox([mail("m1", OFFICE, "教室の件")]), ai_says(answer))
-    assert out == {"mails": 1, "proposals": 0, "needs_review": 1}
+    assert counts(out) == {"mails": 1, "proposals": 0, "needs_review": 1}
     assert not [p for p in opens(repo) if p["source"] == "mail"]
 
 
@@ -230,7 +236,7 @@ def test_teacher_absence_makes_substitute_proposal(repo):
     seen = []
     out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, f"{t.name}です。行けなくなりました")]),
                            ai_says(absence(a.slot_id), seen))
-    assert out == {"mails": 1, "proposals": 1, "needs_review": 0}
+    assert counts(out) == {"mails": 1, "proposals": 1, "needs_review": 0}
     assert t.name not in seen[0][1]  # 先生の名前は AI に渡さない
     p = [p for p in opens(repo) if p["source"] == "mail"][0]
     assert {"op": "remove_availability", "teacher_id": a.teacher_id, "slot_id": a.slot_id} in p["changes"]
@@ -260,7 +266,7 @@ def test_teacher_mail_that_is_not_absence_needs_review(repo):
     t = next(t for t in repo.load(M).ctx.teachers.values() if t.email)
     out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "持ち物を教えてください")]),
                            ai_says({"kind": "other", "items": []}))
-    assert out == {"mails": 1, "proposals": 0, "needs_review": 1}
+    assert counts(out) == {"mails": 1, "proposals": 0, "needs_review": 1}
 
 
 def test_absence_on_day_not_available_makes_no_proposal(repo):
@@ -270,7 +276,7 @@ def test_absence_on_day_not_available_makes_no_proposal(repo):
                      and b.ctx.teachers[t].email)
     out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", b.ctx.teachers[tid].email, "行けません")]),
                            ai_says(absence(slot)))
-    assert out == {"mails": 1, "proposals": 0, "needs_review": 0}
+    assert counts(out) == {"mails": 1, "proposals": 0, "needs_review": 0}
     assert repo.read("agent_item", "item_key = ?", ["t1"])[0]["status"] == "done"
 
 
@@ -352,7 +358,7 @@ def test_teacher_can_report_room_problem(repo):
                        "room": repo.load(M).ctx.room_name(room), "reason": "プロジェクターの故障"}]}
     out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "プロジェクターが壊れています")]),
                            ai_says(data))
-    assert out == {"mails": 1, "proposals": 1, "needs_review": 0}
+    assert counts(out) == {"mails": 1, "proposals": 1, "needs_review": 0}
     p = [p for p in opens(repo) if p["source"] == "mail"][0]
     assert p["changes"][0] == {"op": "add_room_block", "room_id": room, "slot_id": slot, "reason": "プロジェクターの故障"}
     assert not any(c["op"] == "remove_availability" for c in p["changes"])  # 先生の欠席にはしない
@@ -379,7 +385,7 @@ def test_office_absence_without_teacher_needs_review(repo):
     slot = busy_slot(repo)[0]
     data = {"items": [{"type": "absence", "day": slot[:10], "periods": ["am"], "teacher": "差出人"}]}
     out = mail_watch.watch(repo, M, run.FakeMailbox([mail("o1", OFFICE, "お休みの連絡です")]), ai_says(data))
-    assert out == {"mails": 1, "proposals": 0, "needs_review": 1}
+    assert counts(out) == {"mails": 1, "proposals": 0, "needs_review": 1}
 
 
 def test_one_mail_with_room_and_absence_makes_two_proposals(repo):
@@ -393,4 +399,4 @@ def test_one_mail_with_room_and_absence_makes_two_proposals(repo):
     t = b.ctx.teachers[a.teacher_id]
     out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "休みます。あと506は点検です")]),
                            ai_says(data))
-    assert out == {"mails": 1, "proposals": 2, "needs_review": 0}
+    assert counts(out) == {"mails": 1, "proposals": 2, "needs_review": 0}

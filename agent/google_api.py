@@ -76,28 +76,44 @@ class GoogleClient:
         return parse_message(resp.json())
 
 
-def _b64(data: str) -> str:
-    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", errors="replace")
+def _b64(data) -> str:
+    """Gmail の本文(base64url)を文字にする。壊れていたら空にする(1通のせいで止めない)。"""
+    try:
+        text = str(data or "")
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("utf-8", errors="replace")
+    except (ValueError, TypeError):
+        return ""
 
 
-def _parts(payload: dict):
+def _parts(payload):
+    if not isinstance(payload, dict):
+        return
     yield payload
-    for p in payload.get("parts", []) or []:
+    for p in payload.get("parts") or []:
         yield from _parts(p)
 
 
+def _data(part: dict) -> str:
+    body = part.get("body")
+    return body.get("data", "") if isinstance(body, dict) else ""
+
+
 def parse_message(raw: dict) -> dict:
-    """Gmail API の format=full の形から、差出人・件名・本文(テキスト)を取り出す。"""
-    payload = raw.get("payload", {})
-    headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
-    plain = [p for p in _parts(payload) if p.get("mimeType") == "text/plain" and p.get("body", {}).get("data")]
+    """Gmail API の format=full の形から、差出人・件名・本文(テキスト)を取り出す。
+    形が欠けていても例外にせず、分からないところは空にする。"""
+    raw = raw if isinstance(raw, dict) else {}
+    payload = raw.get("payload") if isinstance(raw.get("payload"), dict) else {}
+    headers = {str(h.get("name", "")).lower(): str(h.get("value") or "")
+               for h in (payload.get("headers") or []) if isinstance(h, dict)}
+    plain = [p for p in _parts(payload) if p.get("mimeType") == "text/plain" and _data(p)]
     if plain:
-        body = "\n".join(_b64(p["body"]["data"]) for p in plain)
+        body = "\n".join(_b64(_data(p)) for p in plain)
     else:  # HTML しかないメールは、タグを外して読む
-        htmls = [p for p in _parts(payload) if p.get("mimeType") == "text/html" and p.get("body", {}).get("data")]
-        text = "\n".join(_b64(p["body"]["data"]) for p in htmls)
+        htmls = [p for p in _parts(payload) if p.get("mimeType") == "text/html" and _data(p)]
+        text = "\n".join(_b64(_data(p)) for p in htmls)
         text = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", text)
         body = html.unescape(re.sub(r"<[^>]+>", "", text))
-    return {"id": raw.get("id", ""), "from": email.utils.parseaddr(headers.get("from", ""))[1].lower(),
+    addr = email.utils.parseaddr(headers.get("from", ""))[1].lower()
+    return {"id": str(raw.get("id") or ""), "from": addr if "@" in addr else "",
             "subject": headers.get("subject", ""), "date": headers.get("date", ""),
             "body": body.replace("\r\n", "\n")}
