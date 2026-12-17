@@ -241,7 +241,7 @@ def layout():
                 parent_style={"minHeight": 200},
             ),
         ], size="xl", py="lg")),
-        ui_chat.aside(),
+        ui_chat.aside(ui_chat.poll_minutes(repo)),
     ], id="appshell", header={"height": 60}, aside=ui_chat.ASIDE_OPEN, padding=0))
 
 

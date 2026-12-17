@@ -87,3 +87,114 @@ def test_aside_width_is_clamped():
     assert ui_chat.aside_config(5000)["width"] == ui_chat.MAX_WIDTH
     assert ui_chat.aside_config("x")["width"] == ui_chat.WIDTH
     assert ui_chat.aside_config(closed=True)["collapsed"]["desktop"] is True
+
+
+# ---------------------------------------------------------------- 動いていることの表示・話しかけ(T10・T13)
+
+from agent import form_watch, run  # noqa: E402
+from scheduler.llm import LLMClient  # noqa: E402
+
+M = demo_data.MONTH
+
+
+@pytest.fixture
+def agent_repo():
+    r = Repo(SqliteBackend(":memory:"))
+    r.init_schema()
+    demo_data.seed(r, form_sheet_id="fake")
+    return r
+
+
+def texts(component):
+    """Dash の部品から文字だけを集める。"""
+    out = []
+    def walk(c):
+        if isinstance(c, str):
+            out.append(c)
+        elif isinstance(c, (list, tuple)):
+            for x in c:
+                walk(x)
+        elif hasattr(c, "children"):
+            walk(c.children)
+    walk(component)
+    return " ".join(out)
+
+
+def test_status_bar_before_and_after_a_run(agent_repo):
+    assert "まだ一度も動いていません" in texts(ui_chat.status_bar(agent_repo))
+    run.run_once(agent_repo, lambda _id: demo_data.form_rows())
+    t = texts(ui_chat.status_bar(agent_repo))
+    assert "最後に見張った" in t and "回答10行" in t and "定期実行なし" in t
+    agent_repo.save_agent_settings({"agent_job_minutes": "30"})
+    assert "30分ごと" in texts(ui_chat.status_bar(agent_repo))
+
+
+def test_status_bar_shows_failure(agent_repo):
+    def broken(_id):
+        raise RuntimeError("シートが読めない")
+    run.run_once(agent_repo, broken)
+    bar = ui_chat.status_bar(agent_repo)
+    assert "失敗" in texts(bar) and bar.c == "red"
+
+
+def test_ai_greeting_uses_only_masked_facts(agent_repo):
+    run.run_once(agent_repo, lambda _id: demo_data.form_rows())
+    seen = []
+    client = LLMClient(transport=lambda s, u: seen.append(u) or "提案が1件あります。確認してください。")
+    text = ui_chat.ai_message(agent_repo, M, None, client)
+    assert text == "提案が1件あります。確認してください。"
+    assert "未処理の提案:1件" in seen[0] and "要確認:2件" in seen[0]
+    names = [t.name for t in agent_repo.load(M).ctx.teachers.values()]
+    assert not any(n in seen[0] for n in names)  # 先生の名前は記号にして渡す
+    ui_chat.ai_message(agent_repo, M, None, client)
+    assert len(seen) == 1  # 同じ事実なら AI を呼び直さない
+
+
+def test_greeting_falls_back_when_ai_is_unavailable(agent_repo):
+    assert ui_chat.ai_message(agent_repo, M, None, LLMClient(endpoint="")) is None
+    assert ui_chat.ai_message(agent_repo, M, None, LLMClient(transport=lambda s, u: "")) is None
+    failing = LLMClient(transport=lambda s, u: (_ for _ in ()).throw(RuntimeError("落ちた")))
+    assert ui_chat.ai_message(agent_repo, M, None, failing) is None
+    # 画面には決まった文が出る
+    assert ui_chat.greeting(agent_repo, M) in texts(ui_chat.panel(agent_repo, M, None, [], None))
+    hello = {"month": M, "text": "AI の挨拶です"}
+    assert "AI の挨拶です" in texts(ui_chat.panel(agent_repo, M, None, [], hello))
+    assert "AI の挨拶です" not in texts(ui_chat.panel(agent_repo, M, None, [], {"month": "2027-02", "text": "AI の挨拶です"}))
+
+
+def test_marker_changes_when_agent_does_something(agent_repo):
+    m0 = ui_chat.marker(agent_repo, M)
+    assert ui_chat.marker(agent_repo, M) == m0  # 何もなければ変わらない
+    since = proposal.now()
+    run.run_once(agent_repo, lambda _id: demo_data.form_rows())
+    assert ui_chat.marker(agent_repo, M) != m0
+    text = ui_chat.news_text(agent_repo, M, since, None)  # AI なしでも話せる
+    assert text.startswith("新しい動きがありました") and "回答を取り込みました" in text
+
+
+def test_activity_counts_only_since(agent_repo):
+    run.run_once(agent_repo, lambda _id: demo_data.form_rows())
+    later = proposal.now()
+    act = ui_chat.activity(agent_repo, M, later)
+    assert act["runs"] == 0 and act["items"] == [] and act["open"] == 1
+
+
+def test_poll_minutes_setting(agent_repo):
+    assert ui_chat.poll_minutes(agent_repo) == 30
+    agent_repo.save_agent_settings({"agent_poll_minutes": "0"})
+    assert ui_chat.poll_minutes(agent_repo) == 0
+    agent_repo.save_agent_settings({"agent_poll_minutes": "abc"})
+    assert ui_chat.poll_minutes(agent_repo) == 30
+
+
+def test_news_and_greeting_are_written_separately(agent_repo):
+    calls = []
+    client = LLMClient(transport=lambda s, u: calls.append(s) or f"文{len(calls)}")
+    run.run_once(agent_repo, lambda _id: demo_data.form_rows())
+    assert ui_chat.ai_message(agent_repo, M, None, client) == "文1"
+    assert ui_chat.news_text(agent_repo, M, None, client) == "文2"  # 同じ事実でも、話す場面が違えば別に書く
+
+
+@pytest.mark.parametrize("answer", ["B 先生とC先生の回答を取り込みました", "講師Zの回答があります"])
+def test_ai_text_with_leftover_codes_is_not_shown(agent_repo, answer):
+    assert ui_chat.ai_message(agent_repo, M, None, LLMClient(transport=lambda s, u: answer)) is None

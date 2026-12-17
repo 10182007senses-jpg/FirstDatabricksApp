@@ -17,6 +17,7 @@ import dataclasses
 import hashlib
 import json
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from . import rules
 from .data_access import MASTER_TABLES, Repo
@@ -33,8 +34,12 @@ class ProposalError(ValueError):
     pass
 
 
+JST = ZoneInfo("Asia/Tokyo")
+
+
 def now() -> str:
-    return datetime.now().isoformat(timespec="microseconds")
+    """記録に使う時刻(日本時間)。Databricks の中は UTC で動くので、日本時間にそろえる。"""
+    return datetime.now(JST).replace(tzinfo=None).isoformat(timespec="microseconds")
 
 
 def plan_hash(assignments: list[Assignment]) -> str:

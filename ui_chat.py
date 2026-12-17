@@ -7,6 +7,9 @@ T4 の段階では AI を使わず、決まった文で話しかける。提案�
 """
 from __future__ import annotations
 
+import re
+from datetime import datetime, timedelta
+
 import dash
 import dash_mantine_components as dmc
 from dash import ALL, Input, Output, State, ctx, dcc, html
@@ -83,6 +86,137 @@ def greeting(repo: Repo, month: str) -> str:
     return f"{int(month[5:])}月分で、{'、'.join(parts)}あります。内容を見て、よければ「承認」を押してください。"
 
 
+# ---------------------------------------------------------------- エージェントの動き(T10・T13)
+
+GREETING_TOKENS = 10000  # qwen3.5 は答える前に長く考える(考えた分も数に入る)
+POLL_MINUTES = 30  # 画面が新しい動きを確かめる間隔の初期値(agent_setting の agent_poll_minutes で変える)
+GREETING_SYSTEM = """あなたは、体験授業の割り当てを手伝う KUMIT の AI アシスタントです。
+画面を開いた担当者に、下の「事実」だけをもとに、日本語で2〜3文で話しかけてください。
+- 事実にないことは言わない。数は事実のとおりに言う
+- 提案や要確認があれば、最後に「次にやること」を1つ言う(例:右の提案カードを見て、よければ承認してください)
+- 何もなければ、そう短く伝える
+- 見出しや箇条書き、マークダウンは使わない。敬語で、くだけすぎない
+- 「講師A」のような講師の記号は、そのまま書く(「A先生」のように縮めない)"""
+NEWS_SYSTEM = GREETING_SYSTEM.replace("画面を開いた担当者に", "画面を見ている担当者に、新しく起きたことを")
+_ai_cache: dict[tuple, str] = {}
+
+
+def poll_minutes(repo: Repo) -> int:
+    try:
+        return max(0, int(float(repo.agent_settings().get("agent_poll_minutes", POLL_MINUTES))))
+    except (TypeError, ValueError):
+        return POLL_MINUTES
+
+
+def _hm(ts: str | None) -> str:
+    """記録の時刻(ISO)を「12/17 14:05」にする。"""
+    try:
+        t = datetime.fromisoformat(str(ts))
+    except (TypeError, ValueError):
+        return "-"
+    return f"{t.month}/{t.day} {t.hour:02d}:{t.minute:02d}"
+
+
+def last_run(repo: Repo) -> dict | None:
+    runs = repo.read("agent_run")
+    return max(runs, key=lambda r: r["started_at"] or "") if runs else None
+
+
+def run_result(r: dict) -> str:
+    return (f"回答{r['form_rows'] or 0}行・メール{r['mails'] or 0}通・提案{r['proposals'] or 0}件・"
+            f"要確認{r['needs_review'] or 0}件")
+
+
+def status_bar(repo: Repo):
+    """動いていることの表示:最後に見張った時刻、次に見張る時刻、直近の結果(T13)。"""
+    r = last_run(repo)
+    settings = repo.agent_settings()
+    try:
+        every = int(float(settings.get("agent_job_minutes", 0) or 0))
+    except ValueError:
+        every = 0
+    if r is None:
+        line, color = "見張り:まだ一度も動いていません", "dimmed"
+    else:
+        line = f"最後に見張った:{_hm(r['started_at'])}({run_result(r)})"
+        color = "red" if r.get("error") else "dimmed"
+        if r.get("error"):
+            line += f" 失敗:{str(r['error'])[:80]}"
+    if r is not None and every:
+        try:
+            nxt = datetime.fromisoformat(r["started_at"]) + timedelta(minutes=every)
+            line += f" ・ 次に見張る:{_hm(nxt.isoformat())}ごろ({every}分ごと)"
+        except (TypeError, ValueError):
+            pass
+    elif r is not None:
+        line += " ・ 次に見張る:定期実行なし(ジョブを手で実行)"
+    return dmc.Text(line, size="xs", c=color, mb="xs", id="agent-status")
+
+
+def activity(repo: Repo, month: str, since: str | None) -> dict:
+    """since より後にエージェントがしたことと、いまの件数。"""
+    runs = [r for r in repo.read("agent_run") if not since or (r["started_at"] or "") > since]
+    items = [i for i in repo.read("agent_item", "month = ?", [month])
+             if i["status"] != "ignored" and (not since or (i["processed_at"] or "") > since)]
+    return {"runs": len(runs), "items": [i["summary"] for i in sorted(items, key=lambda i: i["processed_at"] or "")],
+            "open": len(proposal.list_proposals(repo, month, proposal.OPEN)),
+            "review": len(repo.read("agent_item", "month = ? AND status = ?", [month, "needs_review"]))}
+
+
+def facts_text(month: str, act: dict, since: str | None) -> str:
+    lines = [f"対象月:{int(month[5:])}月"]
+    if since:
+        lines.append(f"前回この画面を開いたのは {_hm(since)}。それから見張りが{act['runs']}回動いた")
+    answers = [s for s in act["items"] if s.endswith(("の回答を取り込みました", "の回答を入れ直しました"))]
+    others = [s for s in act["items"] if s not in answers]
+    if answers:
+        lines.append(f"新しく処理したこと:フォームの回答を{len(answers)}人分取り込んだ")
+    lines += [f"新しく処理したこと:{s}" for s in others[:8]]
+    if len(others) > 8:
+        lines.append(f"ほかに{len(others) - 8}件")
+    if not act["items"]:
+        lines.append("新しく処理したことはない")
+    lines += [f"未処理の提案:{act['open']}件", f"要確認:{act['review']}件"]
+    return "\n".join(lines)
+
+
+def ai_message(repo: Repo, month: str, since: str | None, client, system: str = GREETING_SYSTEM) -> str | None:
+    """事実をもとに AI に話しかけの文を書かせる。AI が使えなければ None(決まった文を使う)。
+    同じ事実なら同じ文を使い回す(開くたびに AI を呼ばない)。先生の名前は記号にして渡す。"""
+    if client is None or not client.available:
+        return None
+    facts = facts_text(month, activity(repo, month, since), since)
+    key = (id(client), system, facts)
+    if key not in _ai_cache:
+        names = [t.name for t in repo.load(month).ctx.teachers.values()]
+        text = client.complete(system, facts, names, max_tokens=GREETING_TOKENS)
+        # 記号を「B 先生」「講師C」のまま書いた文は、名前に戻せていないので使わない(決まった文にする)
+        if not text or not text.strip() or re.search(r"(?<![A-Za-z])[A-Z]{1,2}\s?先生|講師[ 　]?[A-ZＡ-Ｚ]", text):
+            return None
+        if len(_ai_cache) > 100:
+            _ai_cache.clear()
+        _ai_cache[key] = text.strip()
+    return _ai_cache[key]
+
+
+def marker(repo: Repo, month: str) -> str:
+    """新しい動きがあったかを見分ける目印(最後の実行・提案・要確認)。"""
+    r = last_run(repo)
+    opens = sorted(p["proposal_id"] for p in proposal.list_proposals(repo, month, proposal.OPEN))
+    n_items = len(repo.read("agent_item", "month = ?", [month]))
+    return f"{r['run_id'] if r else ''}|{n_items}|{','.join(opens)}"
+
+
+def news_text(repo: Repo, month: str, since: str | None, client) -> str:
+    """定期確認で新しい動きが見つかったときに、AI アシスタントが話す文。"""
+    text = ai_message(repo, month, since, client, NEWS_SYSTEM)
+    if text:
+        return text
+    act = activity(repo, month, since)
+    head = "新しい動きがありました。" + "".join(f"{s}。" for s in act["items"][:3])
+    return head + greeting(repo, month)
+
+
 # ---------------------------------------------------------------- 部品
 
 def finding_list(findings: list[dict]):
@@ -134,14 +268,26 @@ def bubble(role: str, text: str):
                      **{"aria-label": "あなた" if mine else "AI"})
 
 
-def panel(repo: Repo, month: str, confirm_pending: str | None = None, history: list[dict] | None = None):
-    """チャット欄の中身。挨拶 → 会話 → 未処理の提案カード → 取り消し の順。"""
+def hello_text(repo: Repo, month: str, hello: dict | None) -> str:
+    """AI が書いた挨拶があればそれ、なければ決まった文。"""
+    return hello["text"] if hello and hello.get("month") == month and hello.get("text") else greeting(repo, month)
+
+
+def hello_box(repo: Repo, month: str, hello: dict | None):
+    return dmc.Paper(dmc.Text(hello_text(repo, month, hello), size="sm", id="chat-hello"), radius="md", p="sm",
+                     bg="#f4f6fa", mb="sm", **{"aria-label": "AI の挨拶"})
+
+
+def panel(repo: Repo, month: str, confirm_pending: str | None = None, history: list[dict] | None = None,
+          hello: dict | None = None):
+    """チャット欄の中身。動いていることの表示 → 挨拶 → 要確認 → 会話 → 未処理の提案カード → 取り消し の順。
+
+    hello は AI が書いた挨拶 {"month", "text"}。まだなければ(または別の月なら)決まった文を出す。
+    """
     b = repo.load(month)
     opens = proposal.list_proposals(repo, month, proposal.OPEN)
     last = proposal.last_approved(repo, month)
-    items = [
-        dmc.Paper(dmc.Text(greeting(repo, month), size="sm"), radius="md", p="sm", bg="#f4f6fa", mb="sm"),
-    ]
+    items = [status_bar(repo), hello_box(repo, month, hello)]
     for it in repo.read("agent_item", "month = ? AND status = ?", [month, "needs_review"]):
         items.append(dmc.Paper(dmc.Group([
             dmc.Stack([dmc.Badge("要確認", variant="light", color="orange", radius="sm"),
@@ -158,8 +304,14 @@ def panel(repo: Repo, month: str, confirm_pending: str | None = None, history: l
     return items
 
 
-def aside():
+def aside(poll: int = POLL_MINUTES):
+    """poll は新しい動きを確かめる間隔(分)。0 なら確かめない。"""
     return dmc.AppShellAside([
+        dcc.Store(id="agent-seen", storage_type="local"),  # 前回この画面を開いた時刻(「前回見てから」に使う)
+        dcc.Store(id="agent-hello"),  # AI が書いた挨拶
+        dcc.Store(id="agent-marker"),  # 前回確かめたときの目印
+        dcc.Store(id="agent-tick"),
+        dcc.Interval(id="agent-poll", interval=max(1, poll) * 60_000, disabled=poll <= 0),
         # 左の境目。ドラッグで幅を変え、ダブルクリックで元の幅に戻す
         html.Div(className="aside-resizer", title="ドラッグで幅を変える(ダブルクリックで元に戻す)"),
         dcc.Store(id="aside-width", storage_type="local"),  # 変えた幅をブラウザに覚えておく
@@ -253,12 +405,57 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
 
     @app.callback(Output("chat-panel", "children"),
                   Input("year", "value"), Input("month", "value"), Input("refresh", "data"),
-                  Input("chat-confirm", "data"), Input("chat-history", "data"))
-    def _render(year, month, _r, pending, history):
+                  Input("chat-confirm", "data"), Input("chat-history", "data"), State("agent-hello", "data"))
+    def _render(year, month, _r, pending, history, hello):
+        # 挨拶は State で受ける(AI の挨拶は時間がかかるので、待たずにすぐ描き、あとで挨拶だけ置き換える)
         try:
-            return panel(repo, month_key(year, month), pending, history)
+            return panel(repo, month_key(year, month), pending, history, hello)
         except Exception as exc:  # 画面全体を止めない
             return note(f"提案を読み込めませんでした:{exc}", "orange")
+
+    @app.callback(Output("agent-hello", "data"), Output("agent-seen", "data"),
+                  Input("year", "value"), Input("month", "value"), State("agent-seen", "data"))
+    def _hello(year, month, seen):
+        """開いたときの挨拶を AI に書かせる(画面はすぐ出し、決まった文をあとで置き換える)。"""
+        mk = month_key(year, month)
+        try:
+            text = ai_message(repo, mk, seen, client)
+        except Exception:  # AI が使えなくても画面は動く
+            text = None
+        return {"month": mk, "text": text}, proposal.now()
+
+    @app.callback(Output("chat-hello", "children"), Input("agent-hello", "data"),
+                  State("year", "value"), State("month", "value"), prevent_initial_call=True)
+    def _show_hello(hello, year, month):
+        mk = month_key(year, month)
+        if not hello or hello.get("month") != mk or not hello.get("text"):
+            raise PreventUpdate
+        return hello["text"]
+
+    # タブが裏にあるときは確かめない(ウェアハウスを起こさない)
+    app.clientside_callback(
+        "function(n) { return document.hidden ? window.dash_clientside.no_update : Date.now(); }",
+        Output("agent-tick", "data"), Input("agent-poll", "n_intervals"), prevent_initial_call=True)
+
+    @app.callback(Output("agent-marker", "data"), Output("chat-history", "data", allow_duplicate=True),
+                  Output("refresh", "data", allow_duplicate=True),
+                  Input("agent-tick", "data"), Input("year", "value"), Input("month", "value"),
+                  State("agent-marker", "data"), State("chat-history", "data"), prevent_initial_call="initial_duplicate")
+    def _poll(tick, year, month, before, history):
+        """新しい動き(見張りの実行・提案・要確認)があれば、AI アシスタントが話しかける。"""
+        import time
+        mk = month_key(year, month)
+        now_marker = {"month": mk, "key": marker(repo, mk), "at": proposal.now()}
+        if ctx.triggered_id != "agent-tick" or not before or before.get("month") != mk:
+            return now_marker, dash.no_update, dash.no_update  # 開いたときや月を替えたときは目印を覚えるだけ
+        if before.get("key") == now_marker["key"]:
+            return dash.no_update, dash.no_update, dash.no_update
+        try:
+            text = news_text(repo, mk, before.get("at"), client)
+        except Exception:
+            text = "新しい動きがありました。" + greeting(repo, mk)
+        history = (history or []) + [{"role": "assistant", "content": text}]
+        return now_marker, history[-HISTORY_LIMIT:], time.time()
 
     @app.callback(Output("chat-notice", "children"), Output("chat-confirm", "data"),
                   Output("refresh", "data", allow_duplicate=True),
