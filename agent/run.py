@@ -95,4 +95,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # 成功のときは sys.exit を呼ばない(サーバーレスのジョブは SystemExit(0) も失敗として扱う)
+    code = main()
+    if code:
+        sys.exit(code)
