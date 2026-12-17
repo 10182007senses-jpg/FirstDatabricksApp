@@ -108,9 +108,9 @@
   - ファイル：`agent/google_api.py`、`agent/form_watch.py`、`agent/run.py`、`scheduler/manager.py`、`tests/test_agent.py`
   - 依存：T1、T2、T4
 
-- [ ] **T6 Databricks に載せる**（M、作る前にユーザーに確認する）
+- [x] **T6 Databricks に載せる**（M、作る前にユーザーに確認する）
   - 2026-12-17 済：スキーマ kumit_demo（seed 済み）、アプリ kumit-demo（tools/deploy_demo.sh でワークスペースのコピーから。main へのマージは不要）、ジョブ kumit-demo-agent（定期実行なし）。Volume は使い道がないので作らない。ジョブ実行で「回答10行・提案1件・要確認2件」、2回目は0行
-  - 残り：ユーザーが画面で提案を見て承認する（チェックポイント B）
+  - 2026-12-17 チェックポイント B 済：ユーザーが画面で提案を確認・承認した
   - 内容：
     - スキーマ `workspace.kumit_demo` と Volume `files` を作る
     - seed を投入する
