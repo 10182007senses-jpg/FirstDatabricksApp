@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 
@@ -64,7 +65,14 @@ def watch(repo: Repo, month: str, rows: list[list]) -> dict:
     b = repo.load(month)
     items, changed = [], []
     for who, key, row, edited in fresh:
-        name = _cell(row, name_col)
+        name = written = _cell(row, name_col)
+        guessed = None
+        if find_teacher(b.ctx, _cell(row, email_col), name) is None:
+            guessed = guess_teacher(b.ctx, name)
+            if guessed:  # 名前の書き間違い。マスターの名前に直してから取り込む
+                name = b.ctx.teacher_name(guessed)
+                row = list(row) + [""] * (name_col + 1 - len(row))
+                row[name_col] = name
         records, notes = sheet_import.parse_form_rows([head, row], month)
         before_ids = set(b.ctx.availability)
         _, more = manager.import_teacher_answers(repo, month, records)
@@ -74,6 +82,9 @@ def watch(repo: Repo, month: str, rows: list[list]) -> dict:
                   "before": sorted(s for t, s in before_ids if t == tid),
                   "after": sorted(s for t, s in after.availability if t == tid)}
         status, summary = "imported", f"{name}先生の回答を{'入れ直しました' if edited else '取り込みました'}"
+        if guessed:
+            detail["written_name"] = written
+            summary += f"(名前が「{written}」と書かれていたので、似ている{name}先生としました)"
         if tid is None:
             status, summary = "needs_review", f"「{name}」さんの回答は、講師マスターにない名前なので取り込めませんでした"
         else:
@@ -124,6 +135,26 @@ def propose_plan(repo: Repo, month: str, changed: list[tuple[str, bool, bool]]) 
     return proposal.create(repo, month, "new_plan", SOURCE, f"{int(month[5:])}月の早見表の案(回答{total}人分)",
                            [{"op": "replace_plan", "assignments": rows}], reason=reason,
                            attachments={"messages": msgs})
+
+
+GUESS_MIN, GUESS_MARGIN = 0.6, 0.15
+
+
+def guess_teacher(ctx, name: str) -> str | None:
+    """名前の書き間違い(例:相沢 陽奈 → 相沢 陽菜)を、似ている講師に当てる。
+
+    いちばん似ている講師が十分に似ていて、2番目とはっきり差があるときだけ当てる(迷うときは当てない)。
+    """
+    target = manager._norm_name(name)
+    if len(target) < 2:
+        return None
+    scores = sorted(((difflib.SequenceMatcher(None, target, manager._norm_name(t.name)).ratio(), tid)
+                     for tid, t in ctx.teachers.items() if t.active), reverse=True)
+    if not scores or scores[0][0] < GUESS_MIN:
+        return None
+    if len(scores) > 1 and scores[0][0] - scores[1][0] < GUESS_MARGIN:
+        return None
+    return scores[0][1]
 
 
 def find_teacher(ctx, email: str, name: str) -> str | None:

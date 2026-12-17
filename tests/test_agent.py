@@ -305,3 +305,32 @@ def test_run_once_counts_mail_and_keeps_going(repo):
     rec = run.run_once(repo, lambda _id: demo_data.form_rows(), Broken(), ai_says("{}"))
     assert "メール" in rec["error"]
     assert rec["form_rows"] == 0  # フォームは動いた(新しい行がないだけ)
+
+
+@pytest.mark.parametrize("written, expect", [
+    ("江口 大翼", "t_d04"),   # 1字違い
+    ("江口大翔先生", "t_d04"),  # 空白なし・「先生」付き(もとから読める)
+    ("えぐち ひろと", None),  # ひらがなは似ていないので当てない
+    ("山田 太郎", None),     # 知らない名前
+])
+def test_misspelled_name_is_matched_to_similar_teacher(repo, written, expect):
+    rows = demo_data.form_rows()
+    head, row = rows[0], list(rows[2])  # 江口 大翔(t_d04)の行。臨時の相談には答えていない
+    row[0] = "unknown@example.com"  # メールアドレスでは見つからないようにする
+    row[1] = written
+    out = form_watch.watch(repo, M, [head, row])
+    item = repo.read("agent_item", "source = ?", ["form"])[0]
+    detail = json.loads(item["detail_json"])
+    if expect:
+        assert item["status"] == "imported" and detail["teacher_id"] == expect, item["summary"]
+        assert detail["after"]
+    else:
+        assert item["status"] == "needs_review" and out["needs_review"] == 1
+
+
+def test_guess_teacher_refuses_when_two_are_close():
+    from scheduler.models import Context, Teacher
+    ctx = Context(target_month=M)
+    ctx.teachers = {"a": Teacher("a", "田中 一郎"), "b": Teacher("b", "田中 二郎")}
+    assert form_watch.guess_teacher(ctx, "田中 三郎") is None
+    assert form_watch.guess_teacher(ctx, "田中 一朗") == "a"
