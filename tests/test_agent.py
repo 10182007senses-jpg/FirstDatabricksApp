@@ -96,3 +96,14 @@ def test_cli_with_fake_sheet(tmp_path, monkeypatch):
 def test_cli_refuses_production_schema():
     with pytest.raises(SystemExit):
         run.main(["--warehouse", "x", "--schema", "trial_class_scheduler"])
+
+
+def test_reads_english_sheet_with_timestamp(repo):
+    """フォームの表示が英語だと、見出しが「Timestamp」「Email Address」になる。それでも読める。"""
+    rows = demo_data.form_rows()
+    rows = [["Timestamp", "Email Address"] + rows[0][1:]] + [["2026/12/17 10:00:00"] + r for r in rows[1:]]
+    out = form_watch.watch(repo, M, rows)
+    assert out["rows"] == 10 and out["proposal"] and not out["notes"], out["notes"]
+    assert out["needs_review"] == 2
+    items = repo.read("agent_item", "status != ?", ["needs_review"])
+    assert all("@example.com#" in i["item_key"] for i in items)

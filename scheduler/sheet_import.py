@@ -253,6 +253,11 @@ def parse_answer(text) -> list[str]:
     return []
 
 
+def is_email_header(header: str) -> bool:
+    """メールアドレスの列か。フォームの表示言語によって「メールアドレス」か「Email Address」になる。"""
+    return "メール" in header or "email" in header.lower()
+
+
 def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]]:
     """フォームの回答の表(1行目が質問、1行1人)を、{name, email, day, period} の行にする。
 
@@ -263,7 +268,7 @@ def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]
         return [], ["回答がありません"]
     head = [str(c or "") for c in rows[0]]
     year, target = int(month[:4]), int(month[5:7])
-    email_col = next((i for i, c in enumerate(head) if "メール" in c), None)
+    email_col = next((i for i, c in enumerate(head) if is_email_header(c)), None)
     name_col = next((i for i, c in enumerate(head) if "講師名" in c or "名前" in c), None)
     if name_col is None:
         raise ValueError("講師名の列(見出しに「講師名」か「名前」を含む列)が見つかりません")

@@ -25,7 +25,7 @@ def row_hash(row: list) -> str:
 
 
 def _cols(head: list[str]):
-    email = next((i for i, c in enumerate(head) if "メール" in c), None)
+    email = next((i for i, c in enumerate(head) if sheet_import.is_email_header(c)), None)
     name = next((i for i, c in enumerate(head) if "講師名" in c or "名前" in c), None)
     consult = [i for i, c in enumerate(head) if "相談" in c]
     return email, name, consult
