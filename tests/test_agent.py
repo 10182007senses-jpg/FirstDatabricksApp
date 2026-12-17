@@ -207,11 +207,71 @@ def test_unreadable_mail_needs_review(repo, answer):
     assert not [p for p in opens(repo) if p["source"] == "mail"]
 
 
-def test_teacher_mail_is_left_for_later(repo):
+def absence(slot, reason="体調不良"):
+    return {"kind": "absence", "unclear": "",
+            "items": [{"day": slot[:10], "periods": [slot[11:].lower()], "reason": reason}]}
+
+
+def with_substitute(repo):
+    """代わりの先生がいる割り当て(同じ授業を持てて、その枠が空いている先生がいる)。"""
+    b = repo.load(M)
+    busy = {(a.teacher_id, a.slot_id) for a in b.assignments}
+    for a in b.assignments:
+        if any(t != a.teacher_id and (t, a.slot_id) not in busy and a.course_id in b.ctx.teacher_courses.get(t, set())
+               for t, s in b.ctx.availability if s == a.slot_id):
+            return a
+    raise AssertionError("代わりがいる割り当てがデモのデータにない")
+
+
+def test_teacher_absence_makes_substitute_proposal(repo):
+    office_repo(repo)
+    a = with_substitute(repo)
+    t = repo.load(M).ctx.teachers[a.teacher_id]
+    seen = []
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, f"{t.name}です。行けなくなりました")]),
+                           ai_says(absence(a.slot_id), seen))
+    assert out == {"mails": 1, "proposals": 1, "needs_review": 0}
+    assert t.name not in seen[0][1]  # 先生の名前は AI に渡さない
+    p = [p for p in opens(repo) if p["source"] == "mail"][0]
+    assert {"op": "remove_availability", "teacher_id": a.teacher_id, "slot_id": a.slot_id} in p["changes"]
+    sub = [c for c in p["changes"] if c["op"] == "set_assignment"][0]
+    assert sub["assignment_id"] == a.assignment_id and sub.get("teacher_id") not in (None, a.teacher_id)
+    proposal.approve(repo, p["proposal_id"], confirm_findings=True)
+    after = repo.load(M)
+    assert (a.teacher_id, a.slot_id) not in after.ctx.availability
+    assert all(x.teacher_id != a.teacher_id for x in after.assignments if x.slot_id == a.slot_id)
+
+
+def test_teacher_absence_without_substitute_removes_class(repo):
+    office_repo(repo)
+    a = repo.load(M).assignments[0]
+    # その枠には、ほかに空いている先生がいないことにする
+    keep = [r for r in repo.read("availability") if r["slot_id"] != a.slot_id or r["teacher_id"] in
+            {x.teacher_id for x in repo.load(M).assignments if x.slot_id == a.slot_id}]
+    repo.replace("availability", keep)
+    t = repo.load(M).ctx.teachers[a.teacher_id]
+    mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "行けません")]), ai_says(absence(a.slot_id)))
+    p = [p for p in opens(repo) if p["source"] == "mail"][0]
+    assert {"op": "set_assignment", "assignment_id": a.assignment_id, "remove": True} in p["changes"]
+
+
+def test_teacher_mail_that_is_not_absence_needs_review(repo):
     office_repo(repo)
     t = next(t for t in repo.load(M).ctx.teachers.values() if t.email)
-    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "1/17 行けません")]), ai_says("{}"))
-    assert out["mails"] == 0 and not repo.read("agent_item", "item_key = ?", ["t1"])
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "持ち物を教えてください")]),
+                           ai_says({"kind": "other", "items": []}))
+    assert out == {"mails": 1, "proposals": 0, "needs_review": 1}
+
+
+def test_absence_on_day_not_available_makes_no_proposal(repo):
+    office_repo(repo)
+    b = repo.load(M)
+    tid, slot = next((t, s) for t in b.ctx.teachers for s in b.ctx.slots if (t, s) not in b.ctx.availability
+                     and b.ctx.teachers[t].email)
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", b.ctx.teachers[tid].email, "行けません")]),
+                           ai_says(absence(slot)))
+    assert out == {"mails": 1, "proposals": 0, "needs_review": 0}
+    assert repo.read("agent_item", "item_key = ?", ["t1"])[0]["status"] == "done"
 
 
 def test_strip_quotes():
