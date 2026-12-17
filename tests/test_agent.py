@@ -334,3 +334,63 @@ def test_guess_teacher_refuses_when_two_are_close():
     ctx.teachers = {"a": Teacher("a", "田中 一郎"), "b": Teacher("b", "田中 二郎")}
     assert form_watch.guess_teacher(ctx, "田中 三郎") is None
     assert form_watch.guess_teacher(ctx, "田中 一朗") == "a"
+
+
+# ---------------------------------------------------------------- 何の連絡かを AI が決める
+
+def alias_of(repo, name):
+    """AI から見た先生の記号(送る前に名前が置き換わる)。"""
+    from scheduler.llm import NameMasker
+    return NameMasker([t.name for t in repo.load(M).ctx.teachers.values()]).mask(name)
+
+
+def test_teacher_can_report_room_problem(repo):
+    office_repo(repo)
+    slot, room, _ = busy_slot(repo)
+    t = next(t for t in repo.load(M).ctx.teachers.values() if t.email)
+    data = {"items": [{"type": "room_block", "day": slot[:10], "periods": [slot[11:].lower()],
+                       "room": repo.load(M).ctx.room_name(room), "reason": "プロジェクターの故障"}]}
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "プロジェクターが壊れています")]),
+                           ai_says(data))
+    assert out == {"mails": 1, "proposals": 1, "needs_review": 0}
+    p = [p for p in opens(repo) if p["source"] == "mail"][0]
+    assert p["changes"][0] == {"op": "add_room_block", "room_id": room, "slot_id": slot, "reason": "プロジェクターの故障"}
+    assert not any(c["op"] == "remove_availability" for c in p["changes"])  # 先生の欠席にはしない
+
+
+def test_office_can_report_teacher_absence(repo):
+    office_repo(repo)
+    a = with_substitute(repo)
+    name = repo.load(M).ctx.teacher_name(a.teacher_id)
+    seen = []
+    data = {"items": [{"type": "absence", "day": a.slot_id[:10], "periods": [a.slot_id[11:].lower()],
+                       "teacher": alias_of(repo, name), "reason": "体調不良"}]}
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("o1", OFFICE, f"{name}先生がお休みです")]),
+                           ai_says(data, seen))
+    assert out["proposals"] == 1
+    assert name not in seen[0][0] and name not in seen[0][1]  # 一覧にも本文にも名前を出さない
+    p = [p for p in opens(repo) if p["source"] == "mail"][0]
+    assert {"op": "remove_availability", "teacher_id": a.teacher_id, "slot_id": a.slot_id} in p["changes"]
+    assert p["title"].startswith(name)
+
+
+def test_office_absence_without_teacher_needs_review(repo):
+    office_repo(repo)
+    slot = busy_slot(repo)[0]
+    data = {"items": [{"type": "absence", "day": slot[:10], "periods": ["am"], "teacher": "差出人"}]}
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("o1", OFFICE, "お休みの連絡です")]), ai_says(data))
+    assert out == {"mails": 1, "proposals": 0, "needs_review": 1}
+
+
+def test_one_mail_with_room_and_absence_makes_two_proposals(repo):
+    office_repo(repo)
+    a = with_substitute(repo)
+    b = repo.load(M)
+    other = next(s for s in b.ctx.slots if s != a.slot_id)
+    data = {"items": [
+        {"type": "absence", "day": a.slot_id[:10], "periods": [a.slot_id[11:].lower()], "teacher": "差出人"},
+        {"type": "room_block", "day": other[:10], "periods": [other[11:].lower()], "room": "506", "reason": "点検"}]}
+    t = b.ctx.teachers[a.teacher_id]
+    out = mail_watch.watch(repo, M, run.FakeMailbox([mail("t1", t.email, "休みます。あと506は点検です")]),
+                           ai_says(data))
+    assert out == {"mails": 1, "proposals": 2, "needs_review": 0}

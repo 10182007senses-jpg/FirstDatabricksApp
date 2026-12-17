@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import unicodedata
 
 log = logging.getLogger(__name__)
 
@@ -19,23 +21,40 @@ def _alias(i: int) -> str:
 
 
 class NameMasker:
-    """講師名 ⇔ 記号 の置き換え。"""
+    """講師名 ⇔ 記号 の置き換え。
+
+    メールでは「宇野先生」のように名字だけで書かれることが多いので、名字(空白の前)も同じ記号に置き換える。
+    ただし、同じ名字の講師が2人以上いるときや、1文字の名字は置き換えない(取り違えと置き換えすぎを防ぐ)。
+    """
 
     def __init__(self, names: list[str]):
         # 長い名前から置き換える(「田中」と「田中太郎」のような包含に備える)
         unique = sorted({n for n in names if n}, key=lambda n: (-len(n), n))
         self.to_alias = {name: _alias(i) for i, name in enumerate(unique)}
+        self.from_alias = {alias: name for name, alias in self.to_alias.items()}
+        family: dict[str, list[str]] = {}
+        for name in unique:
+            parts = name.split()
+            if len(parts) > 1 and len(parts[0]) >= 2:
+                family.setdefault(parts[0], []).append(name)
+        self._patterns = dict(self.to_alias)
+        for fam, owners in family.items():
+            if len(owners) == 1 and fam not in self._patterns:
+                self._patterns[fam] = self.to_alias[owners[0]]
+        self._order = sorted(self._patterns, key=lambda n: (-len(n), n))
 
     def mask(self, text: str) -> str:
-        for name, alias in self.to_alias.items():
-            text = text.replace(name, alias)
+        for name in self._order:
+            text = text.replace(name, self._patterns[name])
         return text
 
     def unmask(self, text: str) -> str:
-        # 「講師AB」を「講師A」より先に戻す
-        for name, alias in sorted(self.to_alias.items(), key=lambda kv: -len(kv[1])):
-            text = text.replace(alias, name)
-        return text
+        # AI は「講師 C」「講師Ｃ」のように書くこともあるので、空白と全角の英字も受け付ける。
+        # 「講師AB」は「講師A」+「B」ではなく、まとめて1つの記号として読む
+        def back(m):
+            alias = "講師" + unicodedata.normalize("NFKC", m.group(1))
+            return self.from_alias.get(alias, m.group(0))
+        return re.sub(r"講師[ 　]?([A-ZＡ-Ｚ]{1,2})(?![A-ZＡ-Ｚa-z])", back, text)
 
 
 class LLMClient:

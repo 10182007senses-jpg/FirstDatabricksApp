@@ -1,12 +1,13 @@
-"""メールの見張り(spec/SPEC-ai-agent.md 4.5)。事務からの「教室が使えない」連絡と、先生の欠席を、変更の提案にする。
+"""メールの見張り(spec/SPEC-ai-agent.md 4.5)。教室が使えない連絡と、先生の欠席を、変更の提案にする。
 
 1. 受信箱の最近のメールを並べ、読んだもの(agent_item の message id)は飛ばす
-2. 差出人で分ける。事務(agent_setting の agent_mail_senders)→ 教室の連絡として読む。
-   講師マスターのアドレス → 先生からの連絡(欠席)として読む。どちらでもない → 「対象外」として記録だけする
-3. 引用を取り除き、先生の名前を記号にして AI に渡す。AI には JSON で返させる
-4. JSON を確かめる(対象月の開催枠か、教室がマスターにあるか)。だめなら「要確認」
+2. 差出人で、読むかどうかを決める(AI は使わない)。事務(agent_setting の agent_mail_senders)か、
+   講師マスターのアドレスなら読む。どちらでもなければ「対象外」として記録だけする(迷惑メールやいたずらを AI に渡さない)
+3. 何の連絡かは AI が本文から決める(教室が使えない/先生が休む/その他)。1通に両方あってもよい。
+   引用を取り除き、先生の名前は記号にして渡す。誰が休むかは、本文に名前があればその先生、なければ差出人の先生
+4. JSON を確かめる(対象月の開催枠か、教室がマスターにあるか、先生が決まるか)。だめなら「要確認」
 5. 教室:add_room_block と、その教室・枠の割り当ての移し先(repair.relocate_room)を1件の提案にする。
-   欠席:remove_availability と、その先生の割り当ての代わり(repair.substitute_teacher)を1件の提案にする
+   欠席:先生ごとに remove_availability と、割り当ての代わり(repair.substitute_teacher)を1件の提案にする
 
 AI は提案を作るための読み取りをするだけで、割り当てもマスターも書き換えない。反映は人の承認。
 """
@@ -32,39 +33,31 @@ QUOTE_START = re.compile(
     r"^(On .+wrote:|.+ wrote:|.+のメッセージ:|.+が書き込みました:|-+ ?Original Message ?-+|-+ ?元のメッセージ ?-+|"
     r"From: .+|差出人: .+|\d{4}年\d{1,2}月\d{1,2}日.+<[^>]+>:?)\s*$")
 
-ROOM_SYSTEM = """あなたは学校の事務からのメールを読み、体験授業で使えなくなる教室を取り出す係です。
+MAIL_SYSTEM = """あなたは体験授業の運営に届いたメールを読み、割り当てに関係する連絡を取り出す係です。
 JSON だけを返してください。説明や ``` は付けないでください。形は次のとおりです。
 
-{{"kind": "room_block" または "other",
- "items": [{{"day": "YYYY-MM-DD", "periods": ["am"] / ["pm"] / ["am", "pm"], "room": "教室名", "reason": "理由(短く)"}}],
+{{"items": [
+   {{"type": "room_block", "day": "YYYY-MM-DD", "periods": ["am"] / ["pm"] / ["am", "pm"], "room": "教室名", "reason": "理由(短く)"}},
+   {{"type": "absence", "day": "YYYY-MM-DD", "periods": [...], "teacher": "講師の記号 または 差出人", "reason": "理由(短く。書かれていなければ空)"}}
+ ],
  "unclear": "読めなかった点。なければ空文字"}}
 
-決まり:
-- 対象は {month_label} です。年が書かれていなければ {year} 年として読んでください
-- 時刻で書かれていたら時間帯に直します。午前は {am}、午後は {pm} です。重なる時間帯をすべて入れます。終日なら ["am", "pm"]
-- 教室は次の一覧から、書かれた名前と同じものを選びます: {rooms}
-  一覧にない教室なら、書かれたとおりに入れてください(作らない・言い換えない)
-- 開催日は次の日だけです: {days}
-- 教室が使えなくなる話でなければ kind を "other" にし、items は空にします
-- 日付・時間帯・教室のどれかが決められないときは、その item を入れずに unclear に書きます"""
-
-
-ABSENCE_SYSTEM = """あなたは体験授業の講師から届いたメールを読み、講師が来られなくなった日時を取り出す係です。
-JSON だけを返してください。説明や ``` は付けないでください。形は次のとおりです。
-
-{{"kind": "absence" または "other",
- "items": [{{"day": "YYYY-MM-DD", "periods": ["am"] / ["pm"] / ["am", "pm"], "reason": "理由(短く。書かれていなければ空)"}}],
- "unclear": "読めなかった点。なければ空文字"}}
+連絡の種類:
+- room_block:教室が使えない(行事、点検、工事、設備の故障など)。差出人が事務でも講師でもよい
+- absence:講師が来られない(休む・行けない)。
+  teacher には、本文に講師が書かれていればその講師の記号(例:講師A)を、
+  差出人の講師本人のことなら "差出人" を入れます。講師の記号は次のとおりです: {teachers}
+- どちらでもない連絡(質問、お礼、資料の共有、来られるという連絡など)は items を空にします
+- 1通に両方が書かれていれば、両方入れます。教室が使えないだけの連絡を absence にしないでください
 
 決まり:
 - 対象は {month_label} です。年が書かれていなければ {year} 年として読んでください
 - 時刻で書かれていたら時間帯に直します。午前は {am}、午後は {pm} です。重なる時間帯をすべて入れます
-- 時間帯が書かれていなければ、その日は終日(["am", "pm"])とします
+- 時間帯が書かれていなければ終日(["am", "pm"])とします
+- 教室は次の一覧から、書かれた名前と同じものを選びます: {rooms}
+  一覧にない教室なら、書かれたとおりに入れてください(作らない・言い換えない)
 - 開催日は次の日だけです: {days}
-- absence にするのは、このメールを書いた講師本人が、その日時に来られない(休む・行けない)と書いているときだけです
-- それ以外は kind を "other" にし、items は空にします。例:質問、お礼、来られるという連絡、
-  教室や設備が使えないという連絡(講師が来られないとは書いていない)、ほかの人の予定の話
-- 日付が決められないときは、その item を入れずに unclear に書きます"""
+- 日付・時間帯・教室・講師のどれかが決められないときは、その item を入れずに unclear に書きます"""
 
 
 def strip_quotes(text: str) -> str:
@@ -109,17 +102,31 @@ def sender_kind(ctx, settings: dict, addr: str) -> str | None:
     return None
 
 
-def room_system(ctx, month: str, template: str = ROOM_SYSTEM) -> str:
+def mail_system(ctx, month: str) -> str:
     days = sorted({s.day for s in ctx.slots.values()})
-    return template.format(
+    return MAIL_SYSTEM.format(
         month_label=f"{int(month[:4])}年{int(month[5:])}月", year=int(month[:4]),
         am="10:20〜11:50(講師は10:10から)", pm="13:30〜15:00(講師は13:10から)",
         rooms="、".join(sorted(ctx.rooms.values())),
+        teachers="、".join(sorted(t.name for t in ctx.teachers.values() if t.active)),  # 送る前に記号になる
         days="、".join(f"{d.isoformat()}({format_day(d)})" for d in days) or "(まだありません)")
 
 
-def check_items(data: dict, ctx, month: str, with_room: bool) -> tuple[list[tuple[str | None, str, str]], list[str]]:
-    """AI の JSON を確かめ、(教室ID か None, 枠ID, 理由) の一覧と、問題点を返す。
+def _teacher_of(ctx, written: str, sender_tid: str | None) -> str | None:
+    """AI が答えた講師(記号は名前に戻してある)を、講師マスターの ID にする。"""
+    from agent.form_watch import guess_teacher
+    from scheduler import manager
+
+    written = str(written or "").strip()
+    if not written or written in ("差出人", "本人"):
+        return sender_tid
+    target = manager._norm_name(written)
+    hit = next((tid for tid, t in ctx.teachers.items() if manager._norm_name(t.name) == target), None)
+    return hit or guess_teacher(ctx, written)
+
+
+def check_items(data: dict, ctx, month: str, sender_tid: str | None = None) -> tuple[list[dict], list[str]]:
+    """AI の JSON を確かめ、{type, slot, room|teacher, reason} の一覧と、問題点を返す。
 
     時間帯の一部だけが開催枠のとき(例:終日と書かれたが午前しか開催しない日)は、開催する枠だけを残す。
     """
@@ -128,14 +135,15 @@ def check_items(data: dict, ctx, month: str, with_room: bool) -> tuple[list[tupl
         problems.append(f"読めなかった点:{data['unclear']}")
     items = data.get("items")
     if not isinstance(items, list) or not items:
-        problems.append("日時" + ("・教室" if with_room else "") + "を読み取れませんでした")
+        problems.append("教室が使えない連絡や、欠席の連絡ではないようです")
         return [], problems
     by_name = {_norm(n): r for r, n in ctx.rooms.items()}
     out = []
     for it in items:
-        if not isinstance(it, dict):
+        if not isinstance(it, dict) or it.get("type", data.get("kind")) not in ("room_block", "absence"):
             problems.append("読み取った形が正しくありません")
             continue
+        kind = it.get("type", data.get("kind"))
         try:
             day = date.fromisoformat(str(it.get("day", ""))[:10])
         except ValueError:
@@ -144,11 +152,16 @@ def check_items(data: dict, ctx, month: str, with_room: bool) -> tuple[list[tupl
         if day.strftime("%Y-%m") != month:
             problems.append(f"{format_day(day)}は対象の月ではありません")
             continue
-        room = None
-        if with_room:
-            room = by_name.get(_norm(it.get("room", "")))
-            if room is None:
+        found = {"type": kind, "reason": str(it.get("reason") or "").strip()[:60]}
+        if kind == "room_block":
+            found["room"] = by_name.get(_norm(it.get("room", "")))
+            if found["room"] is None:
                 problems.append(f"教室「{it.get('room')}」は教室マスターにありません")
+                continue
+        else:
+            found["teacher"] = _teacher_of(ctx, it.get("teacher", ""), sender_tid)
+            if found["teacher"] is None:
+                problems.append(f"{format_day(day)}に休む先生を決められません(「{it.get('teacher') or '書かれていない'}」)")
                 continue
         periods = it.get("periods") or []
         periods = [PERIODS.get(str(p).lower()) for p in (periods if isinstance(periods, list) else [periods])]
@@ -158,12 +171,8 @@ def check_items(data: dict, ctx, month: str, with_room: bool) -> tuple[list[tupl
         slots = [f"{day.isoformat()}-{p}" for p in periods if f"{day.isoformat()}-{p}" in ctx.slots]
         if not slots:
             problems.append(f"{format_day(day)} {'・'.join(PERIOD_LABEL[p] for p in periods)}は開催枠ではありません")
-        out += [(room, slot, str(it.get("reason") or "").strip()[:60]) for slot in slots]
+        out += [{**found, "slot": slot} for slot in slots]
     return out, problems
-
-
-def check_room_items(data: dict, ctx, month: str):
-    return check_items(data, ctx, month, with_room=True)
 
 
 def room_block_changes(repo: Repo, month: str, blocks: list[tuple[str, str, str]]) -> tuple[list[dict], list[str]]:
@@ -192,43 +201,18 @@ def title_of(ctx, blocks: list[tuple[str, str, str]]) -> str:
     return f"{format_day(s.day)} {PERIOD_LABEL[s.period]} {ctx.room_name(first[0])}が使えない{more}"
 
 
-def read_mail(ctx, month: str, mail: dict, client, template: str) -> tuple[dict | None, dict, str]:
-    """AI にメールを読ませる。(AI の JSON か None, agent_item に残す中身, 引用を外した本文)。"""
+def read_mail(ctx, month: str, mail: dict, client, sender: str) -> tuple[dict | None, dict, str]:
+    """AI にメールを読ませる。sender は差出人の説明(例:事務、相沢 陽菜先生)。名前は送る前に記号になる。
+
+    戻り値:(AI の JSON か None, agent_item に残す中身, 引用を外した本文)。
+    """
     body = strip_quotes(mail.get("body", ""))
     names = [t.name for t in ctx.teachers.values()]
-    answer = client.complete(room_system(ctx, month, template), f"件名:{mail.get('subject', '')}\n\n{body}", names,
-                             max_tokens=MAX_TOKENS) if client else None
+    user = f"差出人:{sender}\n件名:{mail.get('subject', '')}\n\n{body}"
+    answer = client.complete(mail_system(ctx, month), user, names, max_tokens=MAX_TOKENS) if client else None
     data = parse_json(answer)
     detail = {"subject": mail.get("subject", ""), "body": body[:2000], "ai": data if data else (answer or "")[:1000]}
     return data, detail, body
-
-
-def handle_office(repo: Repo, month: str, mail: dict, client) -> dict:
-    """事務からのメール1通。戻り値は agent_item の status・summary・detail と、作った提案。"""
-    ctx = repo.load(month).ctx
-    data, detail, body = read_mail(ctx, month, mail, client, ROOM_SYSTEM)
-    if data is None:
-        return {"status": "needs_review", "detail": detail, "proposal": None,
-                "summary": f"事務からのメール「{mail.get('subject', '')}」を AI が読めませんでした"}
-    if data.get("kind") != "room_block":
-        return {"status": "needs_review", "detail": detail, "proposal": None,
-                "summary": f"事務からのメール「{mail.get('subject', '')}」は、教室の連絡ではないようです(未対応の連絡)"}
-    blocks, problems = check_room_items(data, ctx, month)
-    detail["problems"] = problems
-    if not blocks:
-        return {"status": "needs_review", "detail": detail, "proposal": None,
-                "summary": f"事務からのメール「{mail.get('subject', '')}」:" + ("。".join(problems) or "読めませんでした")}
-    changes, lines = room_block_changes(repo, month, blocks)
-    if not changes:
-        return {"status": "done", "detail": detail, "proposal": None,
-                "summary": f"事務からのメール「{mail.get('subject', '')}」の教室は、もう使えない教室になっています"}
-    reason = (f"事務からのメール「{mail.get('subject', '')}」より。"
-              + "".join(f"{l}。" for l in lines) + ("" if lines else "その枠に割り当てはありません。")
-              + (f"(注意:{'。'.join(problems)})" if problems else ""))
-    p = proposal.create(repo, month, "change", SOURCE, title_of(ctx, blocks), changes, reason=reason,
-                        attachments={"mail": {"from": mail.get("from", ""), "subject": mail.get("subject", ""),
-                                              "body": body[:2000]}})
-    return {"status": "proposed", "detail": detail, "proposal": p, "summary": f"教室の連絡を提案にしました:{p['title']}"}
 
 
 def slot_labels(ctx, slots: list[str]) -> str:
@@ -258,38 +242,58 @@ def absence_changes(repo: Repo, month: str, teacher_id: str,
     return changes, lines
 
 
-def handle_teacher(repo: Repo, month: str, mail: dict, client) -> dict:
-    """先生からのメール1通(欠席の連絡として読む)。"""
+def handle_mail(repo: Repo, month: str, mail: dict, client, sender_tid: str | None) -> dict:
+    """読むと決めたメール1通。sender_tid は差出人の先生(事務なら None)。
+
+    戻り値は agent_item の status・summary・detail と、作った提案の一覧。
+    """
     ctx = repo.load(month).ctx
-    addr = (mail.get("from") or "").lower()
-    tid = next(t for t, x in ctx.teachers.items() if (x.email or "").lower() == addr)
-    name = ctx.teacher_name(tid)
-    data, detail, body = read_mail(ctx, month, mail, client, ABSENCE_SYSTEM)
-    detail["teacher_id"] = tid
-    head = f"{name}先生からのメール「{mail.get('subject', '')}」"
+    sender = f"{ctx.teacher_name(sender_tid)}先生(講師本人)" if sender_tid else "事務"
+    head = f"{sender.split('(')[0]}からのメール「{mail.get('subject', '')}」"
+    data, detail, body = read_mail(ctx, month, mail, client, sender)
+    detail["sender_teacher_id"] = sender_tid
+
+    def result(status, summary, props=()):
+        return {"status": status, "detail": detail, "proposals": list(props), "summary": summary}
+
     if data is None:
-        return {"status": "needs_review", "detail": detail, "proposal": None, "summary": f"{head}を AI が読めませんでした"}
-    if data.get("kind") != "absence":
-        return {"status": "needs_review", "detail": detail, "proposal": None,
-                "summary": f"{head}は、欠席の連絡ではないようです(未対応の連絡)"}
-    found, problems = check_items(data, ctx, month, with_room=False)
+        return result("needs_review", f"{head}を AI が読めませんでした")
+    found, problems = check_items(data, ctx, month, sender_tid)
     detail["problems"] = problems
     if not found:
-        return {"status": "needs_review", "detail": detail, "proposal": None,
-                "summary": f"{head}:" + ("。".join(problems) or "読めませんでした")}
-    slots = [slot for _, slot, _ in found]
-    why = next((r for *_, r in found if r), "")
-    changes, lines = absence_changes(repo, month, tid, slots, why)
-    labels = slot_labels(ctx, slots)
-    if not changes:
-        return {"status": "done", "detail": detail, "proposal": None,
-                "summary": f"{head}:{labels}は、もともと対応できない日になっています"}
-    reason = (f"{head}より。{labels}に来られないとのことです" + (f"({why})" if why else "") + "。"
-              + "".join(f"{l}。" for l in lines) + ("" if lines else "その日の割り当てはありません。")
-              + (f"(注意:{'。'.join(problems)})" if problems else ""))
-    p = proposal.create(repo, month, "change", SOURCE, f"{name}先生が {labels} に来られない", changes, reason=reason,
-                        attachments={"mail": {"from": addr, "subject": mail.get("subject", ""), "body": body[:2000]}})
-    return {"status": "proposed", "detail": detail, "proposal": p, "summary": f"欠席の連絡を提案にしました:{p['title']}"}
+        return result("needs_review", f"{head}:" + ("。".join(problems) or "読めませんでした") + "(未対応の連絡)")
+    note = f"(注意:{'。'.join(problems)})" if problems else ""
+    attach = {"mail": {"from": mail.get("from", ""), "subject": mail.get("subject", ""), "body": body[:2000]}}
+    props, done = [], []
+
+    blocks = [(f["room"], f["slot"], f["reason"]) for f in found if f["type"] == "room_block"]
+    if blocks:
+        changes, lines = room_block_changes(repo, month, blocks)
+        if changes:
+            reason = (f"{head}より。" + "".join(f"{l}。" for l in lines)
+                      + ("" if lines else "その枠に割り当てはありません。") + note)
+            props.append(proposal.create(repo, month, "change", SOURCE, title_of(ctx, blocks), changes,
+                                         reason=reason, attachments=attach))
+        else:
+            done.append("その教室は、もう使えない教室になっています")
+
+    for tid in dict.fromkeys(f["teacher"] for f in found if f["type"] == "absence"):
+        mine = [f for f in found if f["type"] == "absence" and f["teacher"] == tid]
+        slots = [f["slot"] for f in mine]
+        why = next((f["reason"] for f in mine if f["reason"]), "")
+        name, labels = ctx.teacher_name(tid), slot_labels(ctx, slots)
+        changes, lines = absence_changes(repo, month, tid, slots, why)
+        if not changes:
+            done.append(f"{name}先生の{labels}は、もともと対応できない日になっています")
+            continue
+        reason = (f"{head}より。{name}先生が{labels}に来られないとのことです" + (f"({why})" if why else "") + "。"
+                  + "".join(f"{l}。" for l in lines) + ("" if lines else "その日の割り当てはありません。") + note)
+        props.append(proposal.create(repo, month, "change", SOURCE, f"{name}先生が {labels} に来られない", changes,
+                                     reason=reason, attachments=attach))
+
+    if props:
+        return result("proposed", f"{head}を提案にしました:" + "/".join(p["title"] for p in props), props)
+    return result("done", f"{head}:" + "。".join(done))
 
 
 def watch(repo: Repo, month: str, mailbox, client) -> dict:
@@ -306,19 +310,21 @@ def watch(repo: Repo, month: str, mailbox, client) -> dict:
         mail = mailbox.get_message(mid)
         ctx = repo.load(month).ctx
         kind = sender_kind(ctx, settings, mail.get("from", ""))
-        if kind == "teacher":
-            r = handle_teacher(repo, month, mail, client)
-        elif kind == "office":
-            r = handle_office(repo, month, mail, client)
+        if kind:
+            addr = (mail.get("from") or "").lower()
+            sender_tid = None if kind == "office" else next(
+                t for t, x in ctx.teachers.items() if (x.email or "").lower() == addr)
+            r = handle_mail(repo, month, mail, client, sender_tid)
         else:
-            r = {"status": "ignored", "detail": {"subject": mail.get("subject", "")}, "proposal": None,
+            r = {"status": "ignored", "detail": {"subject": mail.get("subject", "")}, "proposals": [],
                  "summary": "対象外の差出人のメールなので読みませんでした"}
         out["mails"] += 1
-        out["proposals"] += 1 if r["proposal"] else 0
+        out["proposals"] += len(r["proposals"])
         out["needs_review"] += 1 if r["status"] == "needs_review" else 0
         repo.insert("agent_item", [{
             "source": SOURCE, "item_key": mid, "received_at": mail.get("date", ""), "from_addr": mail.get("from", ""),
             "month": month, "status": r["status"], "summary": r["summary"],
             "detail_json": json.dumps(r["detail"], ensure_ascii=False, default=str),
-            "proposal_id": r["proposal"]["proposal_id"] if r["proposal"] else None, "processed_at": proposal.now()}])
+            "proposal_id": r["proposals"][0]["proposal_id"] if r["proposals"] else None,
+            "processed_at": proposal.now()}])
     return out

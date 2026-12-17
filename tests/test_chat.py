@@ -120,3 +120,22 @@ def test_chat_failure_is_reported_softly(repo):
     client = llm.LLMClient(endpoint="", chat_transport=broken)
     history, created = ui_chat.handle_send(repo, M, "こんにちは", [], client)
     assert created == 0 and "つながりませんでした" in history[-1]["content"]
+
+
+def test_masker_hides_family_names_too():
+    from scheduler.llm import NameMasker
+    m = NameMasker(["宇野 結衣", "田中 一郎", "田中 二郎", "林 檎"])
+    masked = m.mask("宇野先生と宇野 結衣先生、田中先生、林先生")
+    assert "宇野" not in masked and masked.count(m.to_alias["宇野 結衣"]) == 2
+    assert "田中先生" in masked  # 同じ名字が2人いるときは置き換えない(取り違え防止)
+    assert "林先生" in masked  # 1文字の名字は置き換えない
+    assert m.unmask(m.to_alias["宇野 結衣"]) == "宇野 結衣"
+
+
+def test_unmask_accepts_spaced_and_fullwidth_alias():
+    from scheduler.llm import NameMasker
+    m = NameMasker([f"先生{i:02d} 名前" for i in range(30)])
+    a, ab = m.to_alias["先生00 名前"], next(x for x in m.from_alias if len(x) == 4)
+    assert m.unmask(a.replace("講師", "講師 ")) == "先生00 名前"
+    assert m.unmask("講師Ａ") == m.from_alias["講師A"]
+    assert m.unmask(ab) == m.from_alias[ab]  # 2文字の記号を1文字ずつにしない

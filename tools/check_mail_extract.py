@@ -2,8 +2,9 @@
 
     DATABRICKS_CONFIG_PROFILE=kumit .venv/bin/python tools/check_mail_extract.py
 
-文面と正解は tests/fixtures/mails/cases.json。正解の [] は「提案にしない(要確認)」の意味。
-読み取った結果(教室・開催枠)が正解と同じなら正しい。10通のうち9通以上で合格(終了コード 0)。
+文面と正解は tests/fixtures/mails/cases.json。from は差出人(office=事務、teacher_a=先生役Aの相沢先生)。
+正解は [「room:教室」か「teacher:先生の名前」, 開催枠] の並び。[] は「提案にしない(要確認)」の意味。
+読み取った結果が正解と同じなら正しい。9割以上で合格(終了コード 0)。
 """
 from __future__ import annotations
 
@@ -35,24 +36,24 @@ def main(argv=None) -> int:
     month = demo_data.MONTH
     ctx = repo.load(month).ctx
     client = LLMClient(endpoint=a.endpoint)
-    templates = {"office": mail_watch.ROOM_SYSTEM, "teacher": mail_watch.ABSENCE_SYSTEM}
-    kinds = {"office": "room_block", "teacher": "absence"}
+    senders = {"office": None, "teacher_a": demo_data.TEACHER_A}
     with open(CASES, encoding="utf-8") as f:
         cases = json.load(f)
 
     ok = 0
     for i, case in enumerate(cases, 1):
-        data, _, _ = mail_watch.read_mail(ctx, month, {"subject": "", "body": case["body"]}, client,
-                                          templates[case["who"]])
+        tid = senders[case["from"]]
+        sender = f"{ctx.teacher_name(tid)}先生(講師本人)" if tid else "事務"
+        data, _, _ = mail_watch.read_mail(ctx, month, {"subject": "", "body": case["body"]}, client, sender)
         got = []
-        if data and data.get("kind") == kinds[case["who"]]:
-            found, _ = mail_watch.check_items(data, ctx, month, with_room=case["who"] == "office")
-            got = sorted([ctx.room_name(r) if r else None, s] for r, s, _ in found)
-        want = sorted(case["expect"], key=lambda x: (x[0] or "", x[1]))
-        got = sorted(got, key=lambda x: (x[0] or "", x[1]))
+        if data:
+            found, _ = mail_watch.check_items(data, ctx, month, tid)
+            got = [[f"room:{ctx.room_name(f['room'])}" if f["type"] == "room_block"
+                    else f"teacher:{ctx.teacher_name(f['teacher'])}", f["slot"]] for f in found]
+        want, got = sorted(case["expect"]), sorted(got)
         hit = got == want
         ok += hit
-        print(f"{'○' if hit else '×'} {i:2d} {case['body'][:40]}")
+        print(f"{'○' if hit else '×'} {i:2d} [{case['from']}] {case['body'][:40]}")
         if not hit:
             print(f"     正解 {want}\n     読み {got}\n     AI   {json.dumps(data, ensure_ascii=False)}")
     rate = ok / len(cases)
