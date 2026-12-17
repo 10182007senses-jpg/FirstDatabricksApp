@@ -69,6 +69,17 @@ def default_month() -> tuple[int, int]:
     return today.year + (m - 1) // 12, (m - 1) % 12 + 1
 
 
+def start_month() -> tuple[int, int]:
+    """画面を開いたときの対象月。エージェントの対象月(agent_month)が設定されていればその月、なければ2か月先。"""
+    try:
+        agent_month = repo.agent_settings().get("agent_month", "")
+        if agent_month:
+            return int(agent_month[:4]), int(agent_month[5:7])
+    except Exception:  # 設定が読めなくても画面は開く
+        pass
+    return default_month()
+
+
 def month_key(year, month) -> str:
     return f"{int(year)}-{int(month):02d}"
 
@@ -170,7 +181,7 @@ STEPS = [("prep", "① 準備"), ("plan", "② 割り当て案"), ("msg", "③ �
 
 def layout():
     ensure_schema()
-    y, m = default_month()
+    y, m = start_month()
     years = [{"label": f"{v}年", "value": str(v)} for v in range(y - 2, y + 2)]
     months = [{"label": f"{v}月", "value": str(v)} for v in range(1, 13)]
     header = dmc.Group([
