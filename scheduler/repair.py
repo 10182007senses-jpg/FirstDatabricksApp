@@ -27,7 +27,8 @@ def substitute_teacher(assignments: list[Assignment], ctx: Context, assignment_i
     """その割り当ての先生が来られないときの代わり。ctx の対応可能日からは、来られない先生をもう外しておく。
 
     1. 同じ授業を受け持てる、空いている先生(講師の優先順位の順)
-    2. いなければ、空いている先生が受け持てる別の授業を同じ教室で(授業の順位 → 講師の優先順位)
+    2. いなければ、空いている先生が受け持てる別の授業を同じ教室で。
+       同じ系統(ジャンル)の授業を先に探し、その中では授業の順位 → 講師の優先順位
     3. それもなければ外す
     """
     a = _find(assignments, assignment_id)
@@ -48,13 +49,16 @@ def substitute_teacher(assignments: list[Assignment], ctx: Context, assignment_i
             return {"changes": [ch], "summary": f"{ctx.course_name(a.course_id)}を{ctx.teacher_name(t)}先生に替える"}
 
     others = {x.course_id for x in in_slot}
+    genres = ctx.course_genres(a.course_id)
     annex = annex_rooms(ctx)
     options = []
     for t in free:
         for c in ctx.teacher_courses.get(t, set()):
             if c in others or ctx.conflicts(c, others) or not room_ok(ctx, a.room_id, c, day, annex):
                 continue
-            options.append((ctx.course_order(c, ctx.focus_genres(day) or None), ctx.teacher_order(c, t), t, c))
+            same_genre = 0 if ctx.course_genres(c) & genres else 1
+            options.append((same_genre, ctx.course_order(c, ctx.focus_genres(day) or None), ctx.teacher_order(c, t),
+                            t, c))
     for *_, t, c in sorted(options):
         ch = {"op": "set_assignment", "assignment_id": a.assignment_id, "teacher_id": t, "course_id": c,
               "reason": f"{absent}先生が来られないため、同じ教室で別の授業にする。{reason}".strip()}
