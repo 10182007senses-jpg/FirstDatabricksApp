@@ -14,6 +14,14 @@ import unicodedata
 
 log = logging.getLogger(__name__)
 
+CHAT_TOKENS = 4000  # qwen3.5 は答える前に長く考える(考えた分も数に入る)
+CHAT_TOKENS_MAX = 12000
+EMPTY_REPLY = {
+    "length": "⚠ AI が考える量の上限(トークン)に達して、答えを書けませんでした。聞くことを1つにしぼって、もう一度送ってください。",
+    "empty": "⚠ AI の返事が空でした。もう一度送ってください。",
+    "rate": "⚠ AI の利用の上限に達しました。1分ほど待ってから、もう一度送ってください。",
+}
+
 
 def _alias(i: int) -> str:
     letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -88,25 +96,41 @@ class LLMClient:
         return masker.unmask(answer) if answer else None
 
     def chat(self, system: str, history: list[dict], tools: list[dict], run_tool, teacher_names: list[str],
-             endpoint: str | None = None, max_rounds: int = 5, max_tokens: int = 1500) -> dict:
+             endpoint: str | None = None, max_rounds: int = 5, max_tokens: int = CHAT_TOKENS) -> dict:
         """ツールを使える会話。AI がツールを呼んだら run_tool(name, args) の結果を返し、答えが出るまでくり返す。
 
         history は {"role": "user"|"assistant", "content": 文} の並び。先生の名前は記号にして送り、
         ツールの引数と最後の答えで元に戻す(ツールの結果も、送る前に記号にする)。
-        戻り値: {"text": 答え, "tool_calls": [(name, args, result)]}。AI が使えないときは text が None。
+        戻り値: {"text": 答え, "tool_calls": [(name, args, result)]}。AI が使えないときは text が None で、
+        error に理由が入る。答えが空だったときは、空のまま返さず、理由を言葉にした文を text に入れる。
         """
         endpoint = endpoint or os.getenv("CHAT_ENDPOINT", "databricks-qwen35-122b-a10b")
-        transport = self._chat_transport or (lambda msgs, tl: self._chat_endpoint(endpoint, msgs, tl, max_tokens))
+        budget = {"n": max_tokens}
+
+        def transport(msgs, tl):
+            if self._chat_transport:
+                return self._chat_transport(msgs, tl)
+            return self._chat_endpoint(endpoint, msgs, tl, budget["n"])
         masker = NameMasker(teacher_names)
         msgs = [{"role": "system", "content": masker.mask(system)}]
         msgs += [{"role": h["role"], "content": masker.mask(h["content"])} for h in history]
         calls = []
         try:
-            for _ in range(max_rounds):
+            retried = False
+            for _ in range(max_rounds + 1):
                 reply = transport(msgs, tools)
                 tool_calls = reply.get("tool_calls") or []
                 if not tool_calls:
-                    return {"text": masker.unmask(_text_of(reply.get("content"))), "tool_calls": calls}
+                    text = _text_of(reply.get("content")).strip()
+                    if text:
+                        return {"text": masker.unmask(text), "tool_calls": calls}
+                    # 考えるだけで上限まで使い切ると、答えが空で返る。一度だけ上限を広げて聞き直す
+                    if reply.get("_finish_reason") == "length" and not retried:
+                        retried = True
+                        budget["n"] = min(budget["n"] * 2, CHAT_TOKENS_MAX)
+                        continue
+                    why = ("length" if reply.get("_finish_reason") == "length" else "empty")
+                    return {"text": EMPTY_REPLY[why], "tool_calls": calls, "error": why}
                 msgs.append({"role": "assistant", "content": _text_of(reply.get("content")) or "",
                              "tool_calls": tool_calls})
                 for tc in tool_calls:
@@ -123,6 +147,8 @@ class LLMClient:
             return {"text": "考えるのに時間がかかりすぎました。聞き方を変えてもう一度お願いします。", "tool_calls": calls}
         except Exception as exc:
             log.warning("AI チャットの呼び出しに失敗しました: %s", exc)
+            if _status_of(exc) == 429:
+                return {"text": EMPTY_REPLY["rate"], "tool_calls": calls, "error": "rate"}
             return {"text": None, "tool_calls": calls, "error": str(exc)}
 
     def _chat_endpoint(self, endpoint: str, msgs: list[dict], tools: list[dict], max_tokens: int) -> dict:
@@ -137,7 +163,12 @@ class LLMClient:
         resp = requests.post(f"{host}/serving-endpoints/{endpoint}/invocations", headers=headers, json=payload,
                              timeout=120)
         resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]
+        choice = resp.json()["choices"][0]
+        message = dict(choice["message"])
+        message["_finish_reason"] = choice.get("finish_reason")  # "length" なら上限で止まった
+        if choice.get("finish_reason") == "length":
+            log.warning("AI の返事が上限(max_tokens=%s)で止まりました", max_tokens)
+        return message
 
     def _call_endpoint(self, system: str, user: str, max_tokens: int) -> str:
         import requests
@@ -165,6 +196,11 @@ class LLMClient:
         if isinstance(content, list):  # 一部のモデルは content をブロックの配列で返す
             content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
         return content
+
+
+def _status_of(exc: Exception) -> int | None:
+    resp = getattr(exc, "response", None)
+    return getattr(resp, "status_code", None)
 
 
 def _text_of(content) -> str:

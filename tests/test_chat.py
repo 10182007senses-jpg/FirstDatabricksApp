@@ -139,3 +139,58 @@ def test_unmask_accepts_spaced_and_fullwidth_alias():
     assert m.unmask(a.replace("講師", "講師 ")) == "先生00 名前"
     assert m.unmask("講師Ａ") == m.from_alias["講師A"]
     assert m.unmask(ab) == m.from_alias[ab]  # 2文字の記号を1文字ずつにしない
+
+
+# ---------------------------------------------------------------- 答えが空のとき(トークンの上限など)
+
+from scheduler import llm as _llm  # noqa: E402
+
+
+class _Resp:
+    def __init__(self, status):
+        self.status_code = status
+
+
+class _HTTPError(Exception):
+    def __init__(self, status):
+        super().__init__(f"{status}")
+        self.response = _Resp(status)
+
+
+def _chat(replies):
+    """replies を順に返す偽の AI。呼ばれた回数も数える。"""
+    calls = []
+
+    def transport(msgs, tools):
+        calls.append(1)
+        r = replies[min(len(calls), len(replies)) - 1]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    client = _llm.LLMClient(chat_transport=transport)
+    return client.chat("sys", [{"role": "user", "content": "q"}], [], lambda n, a: {}, []), calls
+
+
+def test_empty_reply_after_token_limit_is_retried_once():
+    out, calls = _chat([{"content": "", "_finish_reason": "length"}, {"content": "答えです"}])
+    assert out["text"] == "答えです" and len(calls) == 2
+
+
+def test_empty_reply_says_token_limit_in_words():
+    out, calls = _chat([{"content": "", "_finish_reason": "length"}])
+    assert "上限" in out["text"] and "トークン" in out["text"] and out["error"] == "length" and len(calls) == 2
+
+
+def test_empty_reply_without_reason_is_not_blank():
+    out, _ = _chat([{"content": [{"type": "reasoning", "summary": []}]}])
+    assert out["text"].strip() and out["error"] == "empty"
+
+
+def test_rate_limit_is_said_in_words():
+    out, _ = _chat([_HTTPError(429)])
+    assert "利用の上限" in out["text"] and out["error"] == "rate"
+
+
+def test_other_errors_still_mean_ai_unavailable():
+    out, _ = _chat([_HTTPError(500)])
+    assert out["text"] is None

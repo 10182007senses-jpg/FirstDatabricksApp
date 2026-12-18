@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import proposal, rules
+from . import llm, proposal, rules
 from .data_access import Repo
 from .manager import _norm_name, _parse_day
 from .models import PERIOD_LABEL, WEEKDAYS, slot_id_of
@@ -275,5 +275,7 @@ def ask(repo: Repo, month: str, history: list[dict], client) -> dict:
     out = client.chat(SYSTEM.format(month=month), history, TOOLS, tools.run, names)
     text = out.get("text")
     if text is None:
-        text = "AI につながりませんでした。少し待ってから、もう一度送ってください。"
+        text = "⚠ AI につながりませんでした。少し待ってから、もう一度送ってください。"
+    elif not str(text).strip():  # 空の吹き出しは出さない
+        text = llm.EMPTY_REPLY["empty"]
     return {"text": text, "created": tools.created, "tool_calls": out.get("tool_calls", [])}
