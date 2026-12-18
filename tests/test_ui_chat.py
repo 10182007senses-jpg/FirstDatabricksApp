@@ -201,3 +201,68 @@ def test_news_and_greeting_are_written_separately(agent_repo):
 @pytest.mark.parametrize("answer", ["B 先生とC先生の回答を取り込みました", "講師Zの回答があります"])
 def test_ai_text_with_leftover_codes_is_not_shown(agent_repo, answer):
     assert ui_chat.ai_message(agent_repo, M, None, LLMClient(transport=lambda s, u: answer)) is None
+
+
+# ---------------------------------------------------------------- 返事を待たない送信
+
+def _wait_done(job_id, history, limit=5.0):
+    import time as _t
+    end = _t.time() + limit
+    while _t.time() < end:
+        out, created = ui_chat.check_send(job_id, history)
+        if out is not None:
+            return out, created
+        _t.sleep(0.02)
+    raise AssertionError("終わらない")
+
+
+def test_send_shows_thinking_then_answer(agent_repo):
+    import threading as _th
+    gate = _th.Event()
+
+    def slow(msgs, tools):
+        gate.wait(2)
+        return {"content": "答えです"}
+    client = LLMClient(chat_transport=slow)
+    shown, job = ui_chat.start_send(agent_repo, M, "こんにちは", [], client)
+    assert [h["content"] for h in shown] == ["こんにちは", ui_chat.THINKING] and shown[-1]["pending"] == job
+    assert ui_chat.check_send(job, shown) == (None, 0)  # まだ考え中
+    assert "考え中" in texts(ui_chat.panel(agent_repo, M, None, shown, None))
+    gate.set()
+    out, created = _wait_done(job, shown)
+    assert [h["content"] for h in out] == ["こんにちは", "答えです"] and created == 0
+    assert not any(h.get("pending") for h in out)
+
+
+def test_send_failure_is_shown_in_words(agent_repo, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("こわれた")
+    monkeypatch.setattr(ui_chat.chat, "ask", boom)
+    shown, job = ui_chat.start_send(agent_repo, M, "q", [], LLMClient(chat_transport=lambda m, t: {"content": "x"}))
+    out, _ = _wait_done(job, shown)
+    assert "失敗" in out[-1]["content"] and "こわれた" in out[-1]["content"]
+
+
+def test_send_gives_up_after_wait_limit(agent_repo, monkeypatch):
+    import threading as _th
+    gate = _th.Event()
+    client = LLMClient(chat_transport=lambda m, t: gate.wait(5) and {"content": "遅い"})
+    shown, job = ui_chat.start_send(agent_repo, M, "q", [], client)
+    monkeypatch.setattr(ui_chat, "WAIT_LIMIT", 0)
+    out, _ = ui_chat.check_send(job, shown)
+    assert "時間がかかりすぎ" in out[-1]["content"]
+    gate.set()
+
+
+def test_unknown_job_after_restart(agent_repo):
+    history = [{"role": "user", "content": "q"}, {"role": "assistant", "content": ui_chat.THINKING, "pending": "gone"}]
+    out, _ = ui_chat.check_send("gone", history)
+    assert "再起動" in out[-1]["content"]
+
+
+def test_send_counts_created_proposals(agent_repo):
+    calls = iter([{"tool_calls": [{"id": "1", "function": {"name": "propose_new_room", "arguments": '{"name": "701"}'}}]},
+                  {"content": "作りました"}])
+    shown, job = ui_chat.start_send(agent_repo, M, "701を足して", [], LLMClient(chat_transport=lambda m, t: next(calls)))
+    out, created = _wait_done(job, shown)
+    assert out[-1]["content"] == "作りました" and created == 1

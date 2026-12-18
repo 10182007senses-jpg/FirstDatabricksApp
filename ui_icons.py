@@ -34,4 +34,5 @@ def count_chip(name: str, n: int, label: str, color: str = "gray"):
     return dmc.Tooltip(dmc.Badge(
         [icon(name, size=12), html.Span(str(n), style={"marginLeft": 4})],
         variant="light" if n else "outline", color=color if n else "gray", radius="sm", size="sm",
+        styles={"label": {"overflow": "visible"}}, style={"flex": "none"},
         **{"aria-label": f"{label} {n}"}), label=label, withArrow=True)
