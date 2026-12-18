@@ -18,6 +18,7 @@ from dash.exceptions import PreventUpdate
 from scheduler import chat, proposal, quickref
 from scheduler.data_access import Repo
 from scheduler.models import PERIOD_LABEL, WEEKDAYS
+from ui_icons import count_chip, icon
 
 WIDTH = 380  # チャット欄の幅の初期値。境目をドラッグすると変えられる(assets/aside_resize.js)
 MIN_WIDTH, MAX_WIDTH = 280, 900
@@ -77,13 +78,13 @@ def greeting(repo: Repo, month: str) -> str:
     open_n = len(proposal.list_proposals(repo, month, proposal.OPEN))
     review = len(repo.read("agent_item", "month = ? AND status = ?", [month, "needs_review"]))
     if not open_n and not review:
-        return f"{int(month[5:])}月分で、確認が要るものはありません。"
+        return f"{int(month[5:])}月分は、確認が要るものはありません。"
     parts = []
     if open_n:
-        parts.append(f"提案が{open_n}件")
+        parts.append(f"提案{open_n}件")
     if review:
-        parts.append(f"要確認が{review}件")
-    return f"{int(month[5:])}月分で、{'、'.join(parts)}あります。内容を見て、よければ「承認」を押してください。"
+        parts.append(f"要確認{review}件")
+    return f"{int(month[5:])}月分:{'・'.join(parts)}。下のカードを見てください。"
 
 
 # ---------------------------------------------------------------- エージェントの動き(T10・T13)
@@ -91,9 +92,10 @@ def greeting(repo: Repo, month: str) -> str:
 GREETING_TOKENS = 10000  # qwen3.5 は答える前に長く考える(考えた分も数に入る)
 POLL_MINUTES = 30  # 画面が新しい動きを確かめる間隔の初期値(agent_setting の agent_poll_minutes で変える)
 GREETING_SYSTEM = """あなたは、体験授業の割り当てを手伝う KUMIT の AI アシスタントです。
-画面を開いた担当者に、下の「事実」だけをもとに、日本語で2〜3文で話しかけてください。
+画面を開いた担当者に、下の「事実」だけをもとに、日本語で短く話しかけてください(1〜2文、全体で80字以内)。
 - 事実にないことは言わない。数は事実のとおりに言う
-- 提案や要確認があれば、最後に「次にやること」を1つ言う(例:右の提案カードを見て、よければ承認してください)
+- 提案や要確認があれば、最後に「次にやること」を短く1つ言う(例:カードを確認してください)
+- 0件のものや、起きていないことには触れない
 - 何もなければ、そう短く伝える
 - 見出しや箇条書き、マークダウンは使わない。敬語で、くだけすぎない
 - 「講師A」のような講師の記号は、そのまま書く(「A先生」のように縮めない)"""
@@ -127,30 +129,62 @@ def run_result(r: dict) -> str:
             f"要確認{r['needs_review'] or 0}件")
 
 
-def status_bar(repo: Repo):
-    """動いていることの表示:最後に見張った時刻、次に見張る時刻、直近の結果(T13)。"""
-    r = last_run(repo)
-    settings = repo.agent_settings()
+def _job_minutes(repo: Repo) -> int:
     try:
-        every = int(float(settings.get("agent_job_minutes", 0) or 0))
+        return int(float(repo.agent_settings().get("agent_job_minutes", 0) or 0))
     except ValueError:
-        every = 0
+        return 0
+
+
+def next_run(repo: Repo, r: dict | None) -> str | None:
+    """次に見張る時刻(ジョブの間隔の設定があるときだけ)。"""
+    every = _job_minutes(repo)
+    if r is None or not every:
+        return None
+    try:
+        return _hm((datetime.fromisoformat(r["started_at"]) + timedelta(minutes=every)).isoformat())
+    except (TypeError, ValueError):
+        return None
+
+
+def status_line(repo: Repo) -> str:
+    """動いていることの表示を、1文の言葉にしたもの(ⓘ と読み上げに使う)。"""
+    r = last_run(repo)
     if r is None:
-        line, color = "見張り:まだ一度も動いていません", "dimmed"
+        return "見張り:まだ一度も動いていません"
+    line = f"最後に見張った:{_hm(r['started_at'])}({run_result(r)})"
+    if r.get("error"):
+        line += f" 失敗:{str(r['error'])[:80]}"
+    nxt = next_run(repo, r)
+    every = _job_minutes(repo)
+    line += f" ・ 次に見張る:{nxt}ごろ({every}分ごと)" if nxt else " ・ 次に見張る:定期実行なし(ジョブを手で実行)"
+    return line
+
+
+def status_bar(repo: Repo):
+    """動いていることの表示(T13)。●の色で状態、時刻、アイコンと数で結果を見せる。言葉の全文は重ねると出る。"""
+    r = last_run(repo)
+    text = status_line(repo)
+    if r is None:
+        state, color, when = "未実行", "gray", "—"
+    elif r.get("error"):
+        state, color, when = "失敗", "red", _hm(r["started_at"])
     else:
-        line = f"最後に見張った:{_hm(r['started_at'])}({run_result(r)})"
-        color = "red" if r.get("error") else "dimmed"
+        state, color, when = "見張り中", "teal", _hm(r["started_at"])
+    parts = [icon("dot", color=f"var(--mantine-color-{color}-6)", size=10),
+             dmc.Text(when, size="xs", fw=500)]
+    if r is not None:
+        parts += [count_chip("form", r["form_rows"] or 0, "フォームの回答(行)"),
+                  count_chip("mail", r["mails"] or 0, "読んだメール(通)"),
+                  count_chip("check", r["proposals"] or 0, "作った提案(件)", "accent"),
+                  count_chip("alert", r["needs_review"] or 0, "要確認(件)", "orange")]
         if r.get("error"):
-            line += f" 失敗:{str(r['error'])[:80]}"
-    if r is not None and every:
-        try:
-            nxt = datetime.fromisoformat(r["started_at"]) + timedelta(minutes=every)
-            line += f" ・ 次に見張る:{_hm(nxt.isoformat())}ごろ({every}分ごと)"
-        except (TypeError, ValueError):
-            pass
-    elif r is not None:
-        line += " ・ 次に見張る:定期実行なし(ジョブを手で実行)"
-    return dmc.Text(line, size="xs", c=color, mb="xs", id="agent-status")
+            parts.append(dmc.Badge("失敗", color="red", variant="light", radius="sm", size="sm"))
+    nxt = next_run(repo, r)
+    parts.append(dmc.Text(f"次 {nxt}" if nxt else "次:手動", size="xs", c="dimmed", ml="auto"))
+    return dmc.Tooltip(dmc.Group(parts, gap=6, wrap="nowrap", mb="xs", id="agent-status",
+                                 **{"aria-label": text, "data-state": state}),
+                       label=text, multiline=True, w=300, withArrow=True, position="bottom-start")
 
 
 def activity(repo: Repo, month: str, since: str | None) -> dict:
@@ -212,29 +246,36 @@ def news_text(repo: Repo, month: str, since: str | None, client) -> str:
     text = ai_message(repo, month, since, client, NEWS_SYSTEM)
     if text:
         return text
-    act = activity(repo, month, since)
-    head = "新しい動きがありました。" + "".join(f"{s}。" for s in act["items"][:3])
-    return head + greeting(repo, month)
+    return "新しい動きがあります。" + greeting(repo, month)
 
 
 # ---------------------------------------------------------------- 部品
 
+SOURCE_ICON = {"form": "form", "mail": "mail", "chat": "chat"}
+
+
 def finding_list(findings: list[dict]):
     if not findings:
-        return dmc.Badge("ルール違反なし", variant="light", color="teal", radius="sm")
-    return dmc.Stack([dmc.Badge(f"{f['rule']}:{f['message']}", variant="light", color="orange", radius="sm",
+        return dmc.Badge([icon("check", size=11), " 違反なし"], variant="light", color="teal", radius="sm")
+    return dmc.Stack([dmc.Badge([icon("alert", size=11), f" {f['rule']}:{f['message']}"], variant="light",
+                                color="orange", radius="sm",
                                 style={"whiteSpace": "normal", "height": "auto", "textAlign": "left"})
                       for f in findings], gap=4)
 
 
 def proposal_card(p: dict, bundle, confirm_pending: str | None):
+    """提案カード。見出し(どこから・何の提案)→ 変わること(3行まで)→ ボタン。理由などは「詳しく」にしまう。"""
     pid = p["proposal_id"]
     lines = [line for ch in p["changes"] for line in describe_change(ch, bundle)]
-    shown, rest = lines[:6], lines[6:]
+    shown, rest = lines[:3], lines[3:]
     body = [dmc.Text(t, size="sm") for t in shown]
-    if rest:
-        body.append(dmc.Text(f"ほか{len(rest)}件", size="xs", c="dimmed"))
     n_msgs = len(p["attachments"].get("messages", []))
+    more = ([dmc.Text(t, size="sm") for t in rest[:20]] + ([dmc.Text(f"ほか{len(rest) - 20}件", size="xs", c="dimmed")]
+                                                           if len(rest) > 20 else []))
+    if p["reason"]:
+        more.append(dmc.Text(p["reason"], size="xs", c="dimmed", mt=4))
+    if n_msgs:
+        more.append(dmc.Text(f"依頼メールの見本 {n_msgs}通つき(未確定)", size="xs", c="dimmed"))
     pending = confirm_pending == pid
     buttons = [
         dmc.Button("もう一度押して承認" if pending else "承認", id={"type": "prop-approve", "id": pid},
@@ -242,18 +283,20 @@ def proposal_card(p: dict, bundle, confirm_pending: str | None):
         dmc.Button("却下", id={"type": "prop-reject", "id": pid}, size="xs", variant="default"),
     ]
     if p["kind"] == "new_plan":
-        buttons.append(dmc.Button("早見表(Excel)", id={"type": "prop-xlsx", "id": pid}, size="xs", variant="subtle"))
+        buttons.append(dmc.Button("Excel", id={"type": "prop-xlsx", "id": pid}, size="xs", variant="subtle"))
+    src = SOURCE_LABEL.get(p["source"], p["source"])
     return dmc.Paper([
         dmc.Group([
-            dmc.Badge(KIND_LABEL.get(p["kind"], p["kind"]), variant="light", radius="sm"),
-            dmc.Badge(SOURCE_LABEL.get(p["source"], p["source"]), variant="outline", color="gray", radius="sm"),
+            dmc.Tooltip(html.Span(icon(SOURCE_ICON.get(p["source"], "dot"), color="var(--mantine-color-dimmed)",
+                                       label=src)), label=f"{src}から", withArrow=True),
+            dmc.Badge(KIND_LABEL.get(p["kind"], p["kind"]), variant="light", radius="sm", size="sm"),
         ], gap=6),
         dmc.Text(p["title"], fw=600, size="sm", mt=6),
-        dmc.Text(p["reason"], size="xs", c="dimmed") if p["reason"] else None,
-        dmc.Stack(body, gap=2, mt=6),
-        dmc.Text(f"依頼メールの見本 {n_msgs}通つき(未確定)", size="xs", c="dimmed", mt=4) if n_msgs else None,
+        dmc.Stack(body, gap=2, mt=4),
+        html.Details([html.Summary(f"詳しく(ほか{len(rest)}件)" if rest else "詳しく"),
+                      dmc.Stack(more, gap=2, mt=4)], className="card-more", style={"marginTop": 4}) if more else None,
         html.Div(finding_list(p["findings"]), style={"marginTop": 8}),
-        dmc.Text("ルール違反があります。それでも反映するなら、もう一度押してください。", size="xs", c="orange", mt=6)
+        dmc.Text("違反があります。それでも反映するなら、もう一度押す", size="xs", c="orange", mt=6)
         if pending else None,
         dmc.Group(buttons, gap=6, mt=10),
     ], withBorder=True, radius="md", p="sm", mb="sm", **{"aria-label": f"提案:{p['title']}"})
@@ -290,9 +333,9 @@ def panel(repo: Repo, month: str, confirm_pending: str | None = None, history: l
     items = [status_bar(repo), hello_box(repo, month, hello)]
     for it in repo.read("agent_item", "month = ? AND status = ?", [month, "needs_review"]):
         items.append(dmc.Paper(dmc.Group([
-            dmc.Stack([dmc.Badge("要確認", variant="light", color="orange", radius="sm"),
-                       dmc.Text(it["summary"], size="sm")], gap=4, style={"flex": 1}),
-            dmc.Button("確認した", id={"type": "item-done", "key": it["item_key"].encode().hex()}, size="xs", variant="default"),
+            icon("alert", color="var(--mantine-color-orange-6)", label="要確認"),
+            dmc.Text(it["summary"], size="sm", style={"flex": 1}),
+            dmc.Button("確認した", id={"type": "item-done", "key": it["item_key"].encode().hex()}, size="xs", variant="subtle", color="gray"),
         ], align="flex-end", wrap="nowrap", gap=6), withBorder=True, radius="md", p="sm", mb="sm"))
     items += [bubble(h["role"], h["content"]) for h in (history or [])]
     items += [proposal_card(p, b, confirm_pending) for p in reversed(opens)]
@@ -453,7 +496,7 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
         try:
             text = news_text(repo, mk, before.get("at"), client)
         except Exception:
-            text = "新しい動きがありました。" + greeting(repo, mk)
+            text = "新しい動きがあります。" + greeting(repo, mk)
         history = (history or []) + [{"role": "assistant", "content": text}]
         return now_marker, history[-HISTORY_LIMIT:], time.time()
 

@@ -27,6 +27,7 @@ from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, s
 from scheduler.solver import new_id
 import ui_chat
 from theme import ACCENT, BORDER, MUTED, TABLE_STYLE, THEME
+from ui_icons import info_tip
 
 # Dash 2 系で Mantine(React 18 が必要)を使うための設定
 dash._dash_renderer._set_react_version("18.2.0")
@@ -133,11 +134,11 @@ def section(title, *children, hint=None, step=None, right=None):
     """白いカード1枚=作業のひとまとまり。見出し・説明・中身の順に並べる。"""
     head = [dmc.Group([
         dmc.Group([dmc.Badge(step, variant="outline", color="gray", radius="sm") if step else None,
-                   dmc.Title(title, order=2, size="h4", fw=600)], gap="xs"),
+                   dmc.Title(title, order=2, size="h4", fw=600),
+                   info_tip(hint) if hint else None], gap="xs", align="center"),
         right,
     ], justify="space-between", align="center")]
-    if hint:
-        head.append(dmc.Text(hint, size="sm", c="dimmed", mt=4))
+    # 説明文は本文に出さず ⓘ に入れる(画面の文字を減らす)
     return dmc.Paper(head + [html.Div(list(children), style={"marginTop": 16})],
                      withBorder=True, radius="md", p="lg", mb="md")
 
@@ -313,12 +314,12 @@ def next_action(bundle) -> tuple[int, str]:
 def progress_bar(bundle):
     step, todo = next_action(bundle)
     stepper = dmc.Stepper(
-        [dmc.StepperStep(label=name, description=desc) for name, desc in FLOW],
+        [dmc.StepperStep(label=name) for name, _desc in FLOW],
         active=step, size="sm", iconSize=28, color="accent", allowNextStepsSelect=False,
     )
     return dmc.Paper([
         stepper,
-        dmc.Group([dmc.Badge("次にやること", variant="light", radius="sm"), dmc.Text(todo, size="sm")],
+        dmc.Group([dmc.Badge("次", variant="filled", radius="sm"), dmc.Text(todo, size="sm", fw=500)],
                   gap="sm", mt="md"),
     ], withBorder=True, radius="md", p="md", mb="md")
 
@@ -333,11 +334,11 @@ def readiness_card(bundle):
         rows.append(dmc.Group([
             dmc.ThemeIcon(icon, color=color, variant="light", radius="xl", size="sm"),
             dmc.Text(r["label"], size="sm", fw=500, w=260),
-            dmc.Text("" if r["ok"] else r["todo"] + ("" if r["must"] else "(なくても案は作れます)"),
-                     size="sm", c="dimmed", style={"flex": 1}),
+            dmc.Text("" if r["ok"] else r["todo"], size="sm", c="dimmed", style={"flex": 1}),
+            None if r["ok"] or r["must"] else dmc.Badge("任意", variant="outline", color="gray", radius="sm", size="sm"),
         ], gap="sm", wrap="nowrap"))
     return section("案を作る前の確認", dmc.Stack(rows, gap=8),
-                   hint="オレンジの項目がそろうと「割り当て案を作る」を押せます。")
+                   hint="「!」の項目がそろうと「割り当て案を作る」を押せます。「任意」はなくても作れます。")
 
 
 # ================================================================ 保存していない変更
@@ -844,7 +845,7 @@ def quickref_grid(rows: list[dict], c, locked: bool):
     legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
         dmc.Badge(label, radius="sm", variant="outline", color="gray", style={"background": "#" + color, "color": "#333"})
         for label, color in quickref.legend(c)] + [
-        dmc.Text("薄い色・赤字は午前のみ、薄い色・紫字は午後のみ", size="xs", c="dimmed")], gap=6, mt="xs")
+        info_tip("薄い色・赤字は午前のみ、薄い色・紫字は午後のみ")], gap=6, mt="xs")
     outside = [r for r in rows if r["slot_id"] not in c.slots]
     stale = alert("開催枠から外れた割り当てがあります(早見表には出ません):" + "、".join(
         f"(開催枠なし){r['slot_id'][5:7].lstrip('0')}/{r['slot_id'][8:10].lstrip('0')} "
@@ -876,7 +877,6 @@ def qr_modal():
                 dmc.Button("やめる", id="qr-cancel", variant="default", size="sm"),
                 dmc.Button("反映する", id="qr-apply", size="sm"),
             ], justify="flex-end", gap="xs", mt="sm"),
-            dmc.Text("反映したあと「修正を保存して再チェック」を押すと保存されます。", size="xs", c="dimmed"),
         ], gap="xs"),
     ])
 
@@ -1113,8 +1113,9 @@ def msg_tab(bundle):
         ], value=str(i)))
     return html.Div([
         controls, check,
-        dmc.Text("右上のアイコンで本文をコピーし、ふだんのメールに貼り付けて送ってください。送信は先生が行います。",
-                 size="sm", c="dimmed", mb="xs"),
+        dmc.Group([dmc.Text("本文をコピーして、ふだんのメールで送る", size="sm", c="dimmed"),
+                   info_tip("右上のアイコンで本文をコピーし、ふだんのメールに貼り付けて送ってください。送信は先生が行います。")],
+                  gap=4, mb="xs"),
         dmc.Accordion(items, multiple=True, variant="separated", radius="md"),
     ])
 
@@ -1229,7 +1230,7 @@ def master_tab(bundle):
         tabs.append(dmc.TabsTab(f"{label}({len(data)})", value=table,
                                 rightSection=None if not editable else dmc.Badge("編集", size="xs", variant="light")))
         panels.append(dmc.TabsPanel(html.Div([
-            dmc.Text(hint, size="sm", c="dimmed", my="sm"),
+            dmc.Group([dmc.Text(label, size="sm", fw=500), info_tip(hint)], gap=4, my="sm"),
             dash_table.DataTable(id={"type": "master", "name": table}, data=data, columns=columns,
                                  dropdown=dropdown, editable=editable,
                                  row_deletable=editable,
@@ -1381,11 +1382,9 @@ def settings_tab(bundle):
 
     def label_of(key, label, hint):
         changed = getattr(s, key) != getattr(default, key)
-        texts = [dmc.Group([dmc.Text(label, size="sm"),
+        texts = [dmc.Group([dmc.Text(label, size="sm"), info_tip(hint) if hint else None,
                             dmc.Badge(f"変更済み(初期値 {getattr(default, key)})", color="orange", variant="light",
                                       size="sm") if changed else None], gap="xs")]
-        if hint:
-            texts.append(dmc.Text(hint, size="xs", c="dimmed"))
         return dmc.Stack(texts, gap=0, style={"flex": 1})
 
     rows = [
@@ -1403,8 +1402,9 @@ def settings_tab(bundle):
     mail = dmc.Stack([
         dmc.TextInput(id="mail-subject", label="件名", value=s.mail_subject or subject, size="sm"),
         dmc.Textarea(id="mail-body", label="本文", value=s.mail_body or body, autosize=True, minRows=12, size="sm"),
-        dmc.Text("差し込み:" + " / ".join(f"{k} = {v}" for k, v in messages.FIELDS.items())
-                 + "。{日程} は必ず1回入れてください(確定した割り当てと照合します)。", size="xs", c="dimmed"),
+        dmc.Group([dmc.Text("差し込み:" + " ".join(messages.FIELDS), size="xs", c="dimmed"),
+                   info_tip(" / ".join(f"{k} = {v}" for k, v in messages.FIELDS.items())
+                            + "。{日程} は必ず1回入れてください(確定した割り当てと照合します)。")], gap=4),
         dmc.Group([button("メールのひな形を保存", "mail-save", primary=True),
                    button("標準の文面に戻す", "mail-default")], gap="xs"),
     ], gap="xs", maw=760)
@@ -1473,8 +1473,7 @@ def danger_zone(bundle):
                 "消したデータは元に戻せません。よろしいですか?")
     return dmc.Paper([
         dmc.Text("データを消す", fw=600, size="sm", c="red"),
-        dmc.Text("取り込み直してやり直したいときに使います。消す前に「CSVで保存」などで控えを取ってください。",
-                 size="xs", c="dimmed", mb="sm"),
+        dmc.Text("消す前に「CSVで保存」で控えを取る", size="xs", c="dimmed", mb="sm"),
         dmc.Group([month_btn, all_btn], gap="xs"),
     ], withBorder=True, radius="md", p="md", mt="xl", maw=640, style={"borderColor": "var(--mantine-color-red-3)"})
 

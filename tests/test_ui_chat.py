@@ -28,7 +28,7 @@ def test_panel_shows_greeting_and_cards(repo):
     assert "確認が要るものはありません" in str(ui_chat.panel(repo, M))
     p = plan_proposal(repo)
     html = str(ui_chat.panel(repo, M))
-    assert "提案が1件" in html and p["title"] in html and "見本 1通" in html
+    assert "提案1件" in html and p["title"] in html and "見本 1通" in html
 
 
 def test_approve_then_undo_through_handlers(repo):
@@ -75,7 +75,7 @@ def test_needs_review_items_shown_and_cleared(repo):
     from agent import form_watch
     form_watch.watch(repo, M, demo_data.form_rows())
     html = str(ui_chat.panel(repo, M))
-    assert "要確認が2件" in html and "臨時の相談" in html
+    assert "要確認2件" in html and "臨時の相談" in html
     for it in repo.read("agent_item", "status = ?", ["needs_review"]):
         ui_chat.mark_reviewed(repo, it["item_key"])
     assert "要確認が" not in str(ui_chat.panel(repo, M))
@@ -121,20 +121,23 @@ def texts(component):
 
 
 def test_status_bar_before_and_after_a_run(agent_repo):
-    assert "まだ一度も動いていません" in texts(ui_chat.status_bar(agent_repo))
+    assert "まだ一度も動いていません" in ui_chat.status_line(agent_repo)
     run.run_once(agent_repo, lambda _id: demo_data.form_rows())
-    t = texts(ui_chat.status_bar(agent_repo))
+    t = ui_chat.status_line(agent_repo)
     assert "最後に見張った" in t and "回答10行" in t and "定期実行なし" in t
+    bar = ui_chat.status_bar(agent_repo)
+    assert bar.label == t and "次:手動" in texts(bar)  # 画面には短く、全文は重ねると出る
     agent_repo.save_agent_settings({"agent_job_minutes": "30"})
-    assert "30分ごと" in texts(ui_chat.status_bar(agent_repo))
+    assert "30分ごと" in ui_chat.status_line(agent_repo)
+    assert "次 " in texts(ui_chat.status_bar(agent_repo))
 
 
 def test_status_bar_shows_failure(agent_repo):
     def broken(_id):
         raise RuntimeError("シートが読めない")
     run.run_once(agent_repo, broken)
-    bar = ui_chat.status_bar(agent_repo)
-    assert "失敗" in texts(bar) and bar.c == "red"
+    assert "失敗" in ui_chat.status_line(agent_repo)
+    assert "失敗" in texts(ui_chat.status_bar(agent_repo))
 
 
 def test_ai_greeting_uses_only_masked_facts(agent_repo):
@@ -169,7 +172,7 @@ def test_marker_changes_when_agent_does_something(agent_repo):
     run.run_once(agent_repo, lambda _id: demo_data.form_rows())
     assert ui_chat.marker(agent_repo, M) != m0
     text = ui_chat.news_text(agent_repo, M, since, None)  # AI なしでも話せる
-    assert text.startswith("新しい動きがありました") and "回答を取り込みました" in text
+    assert text.startswith("新しい動きがあります") and "提案1件" in text
 
 
 def test_activity_counts_only_since(agent_repo):
