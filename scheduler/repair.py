@@ -92,3 +92,42 @@ def relocate_room(assignments: list[Assignment], ctx: Context, assignment_id: st
                                                 f"{ctx.room_name(a.room_id)}から{ctx.room_name(r)}へ移す"}
     return {"changes": [{"op": "set_assignment", "assignment_id": a.assignment_id, "remove": True}],
             "summary": f"移せる教室がないので、{ctx.course_name(a.course_id)}を外す"}
+
+
+# ---------------------------------------------------------------- メールの見張りとチャットで共通に使う変更
+
+def room_block_changes(repo, month: str, blocks: list[tuple[str, str, str]]) -> tuple[list[dict], list[str]]:
+    """使えない教室を足し、そこにある割り当てを別の教室へ移す(なければ外す)変更。"""
+    b = repo.load(month)
+    changes, lines = [], []
+    for room, slot, reason in blocks:
+        if (room, slot) in b.ctx.room_blocks or any(c["op"] == "add_room_block" and c["room_id"] == room
+                                                    and c["slot_id"] == slot for c in changes):
+            continue
+        changes.append({"op": "add_room_block", "room_id": room, "slot_id": slot, "reason": reason})
+    for ch in [c for c in changes if c["op"] == "add_room_block"]:
+        plan, ctx = proposal.simulate(changes, b.assignments, b.ctx)
+        for a in [a for a in plan if a.room_id == ch["room_id"] and a.slot_id == ch["slot_id"]]:
+            fix = relocate_room(plan, ctx, a.assignment_id, ch.get("reason", ""))
+            changes += fix["changes"]
+            lines.append(fix["summary"])
+            plan, ctx = proposal.simulate(changes, b.assignments, b.ctx)
+    return changes, lines
+
+
+def absence_changes(repo, month: str, teacher_id: str,
+                    slots: list[str], reason: str) -> tuple[list[dict], list[str]]:
+    """先生の対応可能日を消し、その枠の割り当てごとに代わりの先生を探す(なければ外す)変更。"""
+    b = repo.load(month)
+    changes, lines = [], []
+    for slot in dict.fromkeys(slots):
+        if (teacher_id, slot) in b.ctx.availability:
+            changes.append({"op": "remove_availability", "teacher_id": teacher_id, "slot_id": slot})
+    for slot in dict.fromkeys(slots):
+        plan, ctx = proposal.simulate(changes, b.assignments, b.ctx)
+        for a in [a for a in plan if a.teacher_id == teacher_id and a.slot_id == slot]:
+            fix = substitute_teacher(plan, ctx, a.assignment_id, reason)
+            changes += fix["changes"]
+            lines.append(f"{ctx.slots[slot].label}:{fix['summary']}")
+            plan, ctx = proposal.simulate(changes, b.assignments, b.ctx)
+    return changes, lines

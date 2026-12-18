@@ -117,6 +117,7 @@ class LLMClient:
         calls = []
         try:
             retried = False
+            seen: set[tuple[str, str]] = set()
             for _ in range(max_rounds + 1):
                 reply = transport(msgs, tools)
                 tool_calls = reply.get("tool_calls") or []
@@ -140,7 +141,12 @@ class LLMClient:
                     except json.JSONDecodeError:
                         args = {}
                     args = json.loads(masker.unmask(json.dumps(args, ensure_ascii=False)))
-                    result = run_tool(name, args)
+                    key = (name, json.dumps(args, ensure_ascii=False, sort_keys=True))
+                    if key in seen:  # 同じことを調べ直して堂々めぐりにならないように
+                        result = {"注意": "同じことはもう調べました。結果は前と同じです。これ以上調べずに、いまわかっていることで答えてください"}
+                    else:
+                        result = run_tool(name, args)
+                        seen.add(key)
                     calls.append((name, args, result))
                     msgs.append({"role": "tool", "tool_call_id": tc.get("id", name),
                                  "content": masker.mask(json.dumps(result, ensure_ascii=False, default=str))})

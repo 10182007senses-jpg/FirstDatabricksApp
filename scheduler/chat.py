@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import llm, proposal, rules
+from . import llm, proposal, repair, rules
 from .data_access import Repo
 from .manager import _norm_name, _parse_day
 from .models import PERIOD_LABEL, WEEKDAYS, slot_id_of
@@ -17,6 +17,9 @@ from .solver import new_id
 SYSTEM = """あなたは体験授業の割り当てアプリ「KUMIT」のアシスタントです。対象月は {month} です。
 - KUMIT のデータ(割り当て・対応可能日・教室・マスター・提案・エージェントの記録)について聞かれたら、必ずツールで実際のデータを見てから答える。推測で答えない。
 - 割り当ての変更やマスターの追加を頼まれたら、propose_ で始まるツールで「提案」を作る。提案は、ユーザーがカードの「承認」を押すまで反映されない。だから「変更しました」とは言わず「提案を作りました。カードで承認してください」と言う。
+- 「教室が使えない」は propose_room_block、「先生が来られない」は propose_absence を使う。移す先や代わりの先生はツールが自動で探すので、自分で探し回らない。
+- まず list_proposals を見て、同じ内容の提案がすでにあれば、新しく作らずそのカードを案内する。
+- 同じことを2回調べない。できないと分かったら、そこで調べるのをやめ、できない理由を1〜2文で答える。
 - 対象が1つに決まらないとき(同じ時間帯に授業が複数あるなど)は、先に get_plan で調べ、それでも決まらなければユーザーに聞き返す。
 - 講師名は「講師A」のような記号で渡されることがある。記号のまま使ってよい。
 - KUMIT と関係ない質問にも、短く答えてよい。
@@ -63,6 +66,14 @@ TOOLS = [
         {"day": S, "period": {"type": "string", "enum": ["am", "pm"]}, "target_course": S, "target_room": S,
          "target_teacher": S, "new_teacher": S, "new_course": S, "new_room": S, "remove": {"type": "boolean"}},
         ["day", "period"]),
+    _fn("propose_room_block",
+        "教室が使えないとき(工事・説明会など)の提案を作る(反映はしない)。その教室にある授業は、空いている教室へ自動で移す。"
+        "空きがなければ自動で外す。代わりの教室を自分で探さなくてよい。period を省くと午前・午後の両方。",
+        {"day": S, "period": {"type": "string", "enum": ["am", "pm"]}, "room": S, "reason": S}, ["day", "room"]),
+    _fn("propose_absence",
+        "先生が来られないときの提案を作る(反映はしない)。その枠の授業は、代わりの先生を自動で探す(同じ授業→同じ系統→ほか)。"
+        "いなければ自動で外す。代わりを自分で探さなくてよい。period を省くと午前・午後の両方。",
+        {"teacher": S, "day": S, "period": {"type": "string", "enum": ["am", "pm"]}, "reason": S}, ["teacher", "day"]),
     _fn("propose_new_teacher", "講師マスターに先生を1人足す提案を作る(反映はしない)。",
         {"name": S, "courses": {"type": "array", "items": S, "description": "担当する授業名"}, "email": S},
         ["name", "courses"]),
@@ -239,6 +250,64 @@ class Tools:
         self.created.append(p)
         return {"結果": "提案を作りました(まだ反映していません)", "題名": title,
                 "ルール違反": [f["message"] for f in p["findings"]]}
+
+    def _slots_of(self, day, period=None) -> list[str] | dict:
+        d = self._day(day)
+        if not d:
+            return {"error": f"{day} を日付として読めません"}
+        periods = [PERIODS.get(period, period)] if period else ["AM", "PM"]
+        sids = [slot_id_of(d, p) for p in periods if slot_id_of(d, p) in self.bundle.ctx.slots]
+        return sids or {"error": f"{d.month}/{d.day} は開催枠ではありません"}
+
+    def _open_with(self, op: str, key: str, value: str, sids: list[str]):
+        """同じ内容の、まだ承認されていない提案(二重に作らない)。"""
+        for p in proposal.list_proposals(self.repo, self.month, proposal.OPEN):
+            if any(ch["op"] == op and ch.get(key) == value and ch.get("slot_id") in sids for ch in p["changes"]):
+                return p
+        return None
+
+    def _made(self, p, lines):
+        self.created.append(p)
+        return {"結果": "提案を作りました(まだ反映していません)。カードで承認してください", "題名": p["title"],
+                "中身": lines[:10], "ルール違反": [f["message"] for f in p["findings"]]}
+
+    def t_propose_room_block(self, day, room, period=None, reason="チャットで頼まれた"):
+        sids = self._slots_of(day, period)
+        if isinstance(sids, dict):
+            return sids
+        ids = self._rooms(room)
+        if len(ids) != 1:
+            return {"error": f"教室「{room}」を1つに決められません", "候補": [self.bundle.ctx.room_name(i) for i in ids[:20]]}
+        rid = ids[0]
+        same = self._open_with("add_room_block", "room_id", rid, sids)
+        if same:
+            return {"結果": "同じ内容の提案がすでにあります。新しくは作りません。そのカードを承認してください", "題名": same["title"]}
+        changes, lines = repair.room_block_changes(self.repo, self.month, [(rid, sid, reason) for sid in sids])
+        if not changes:
+            return {"結果": "その教室は、その枠ではもう使えない設定になっています。変えることはありません"}
+        c = self.bundle.ctx
+        title = f"{'・'.join(self._slot_label(x) for x in sids)} {c.room_name(rid)}が使えない"
+        p = proposal.create(self.repo, self.month, "change", "chat", title, changes, reason=reason)
+        return self._made(p, lines)
+
+    def t_propose_absence(self, teacher, day, period=None, reason="チャットで頼まれた"):
+        sids = self._slots_of(day, period)
+        if isinstance(sids, dict):
+            return sids
+        ids = self._teachers(teacher)
+        if len(ids) != 1:
+            return {"error": f"講師「{teacher}」を1つに決められません", "候補": [self.bundle.ctx.teacher_name(i) for i in ids[:20]]}
+        tid = ids[0]
+        same = self._open_with("remove_availability", "teacher_id", tid, sids)
+        if same:
+            return {"結果": "同じ内容の提案がすでにあります。新しくは作りません。そのカードを承認してください", "題名": same["title"]}
+        changes, lines = repair.absence_changes(self.repo, self.month, tid, sids, reason)
+        if not changes:
+            return {"結果": "その先生は、その枠にもともと入れない設定です。変えることはありません"}
+        c = self.bundle.ctx
+        title = f"{c.teacher_name(tid)}先生が {'・'.join(self._slot_label(x) for x in sids)} に来られない"
+        p = proposal.create(self.repo, self.month, "change", "chat", title, changes, reason=reason)
+        return self._made(p, lines)
 
     def t_propose_new_teacher(self, name, courses, email=None):
         c = self.bundle.ctx

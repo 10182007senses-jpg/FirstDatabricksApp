@@ -194,3 +194,86 @@ def test_rate_limit_is_said_in_words():
 def test_other_errors_still_mean_ai_unavailable():
     out, _ = _chat([_HTTPError(500)])
     assert out["text"] is None
+
+
+# ---------------------------------------------------------------- 教室が使えない・先生が来られない(チャットから)
+
+def _assigned(repo):
+    from scheduler import demo_data, proposal as P, solver
+    b = repo.load(demo_data.MONTH)
+    rows = [{"slot_id": a.slot_id, "course_id": a.course_id, "teacher_id": a.teacher_id, "room_id": a.room_id}
+            for a in solver.generate(b.ctx)]
+    p = P.create(repo, demo_data.MONTH, "new_plan", "form", "案", [{"op": "replace_plan", "assignments": rows}])
+    assert P.approve(repo, p["proposal_id"])["result"] == "applied"
+    return repo.load(demo_data.MONTH)
+
+
+def test_room_block_tool_moves_or_removes_the_class(tmp_path):
+    from scheduler import chat as C, demo_data, proposal as P
+    from scheduler.data_access import Repo, SqliteBackend
+    repo = Repo(SqliteBackend(":memory:")); repo.init_schema(); demo_data.seed(repo, with_answers=True)
+    b = _assigned(repo)
+    a = b.assignments[0]
+    s = b.ctx.slots[a.slot_id]
+    t = C.Tools(repo, demo_data.MONTH)
+    out = t.run("propose_room_block", {"day": f"{s.day.month}/{s.day.day}", "period": s.period.lower(),
+                                       "room": b.ctx.room_name(a.room_id)})
+    assert "提案を作りました" in out["結果"] and len(t.created) == 1
+    assert P.approve(repo, t.created[0]["proposal_id"])["result"] == "applied"
+    after = repo.load(demo_data.MONTH)
+    assert not [x for x in after.assignments if x.room_id == a.room_id and x.slot_id == a.slot_id]
+    # 同じことを頼んでも、二重には作らない(もう使えない設定になっている)
+    again = t.run("propose_room_block", {"day": f"{s.day.month}/{s.day.day}", "period": s.period.lower(),
+                                         "room": b.ctx.room_name(a.room_id)})
+    assert "変えることはありません" in again["結果"]
+
+
+def test_room_block_tool_points_to_existing_card():
+    from scheduler import chat as C, demo_data
+    from scheduler.data_access import Repo, SqliteBackend
+    repo = Repo(SqliteBackend(":memory:")); repo.init_schema(); demo_data.seed(repo, with_answers=True)
+    b = _assigned(repo)
+    a = b.assignments[0]
+    s = b.ctx.slots[a.slot_id]
+    args = {"day": f"{s.day.month}/{s.day.day}", "period": s.period.lower(), "room": b.ctx.room_name(a.room_id)}
+    t = C.Tools(repo, demo_data.MONTH)
+    t.run("propose_room_block", args)
+    out = t.run("propose_room_block", args)
+    assert "すでにあります" in out["結果"] and len(t.created) == 1
+
+
+def test_absence_tool_finds_substitute_or_removes():
+    from scheduler import chat as C, demo_data, proposal as P
+    from scheduler.data_access import Repo, SqliteBackend
+    repo = Repo(SqliteBackend(":memory:")); repo.init_schema(); demo_data.seed(repo, with_answers=True)
+    b = _assigned(repo)
+    a = b.assignments[0]
+    s = b.ctx.slots[a.slot_id]
+    t = C.Tools(repo, demo_data.MONTH)
+    out = t.run("propose_absence", {"teacher": b.ctx.teacher_name(a.teacher_id), "day": f"{s.day.month}/{s.day.day}"})
+    assert "提案を作りました" in out["結果"]
+    assert P.approve(repo, t.created[0]["proposal_id"])["result"] == "applied"
+    after = repo.load(demo_data.MONTH)
+    assert not [x for x in after.assignments if x.teacher_id == a.teacher_id and x.slot_id == a.slot_id]
+
+
+def test_bad_inputs_are_errors_not_crashes():
+    from scheduler import chat as C, demo_data
+    from scheduler.data_access import Repo, SqliteBackend
+    repo = Repo(SqliteBackend(":memory:")); repo.init_schema(); demo_data.seed(repo, with_answers=True)
+    t = C.Tools(repo, demo_data.MONTH)
+    assert "error" in t.run("propose_room_block", {"day": "あした", "room": "501"})
+    assert "error" in t.run("propose_room_block", {"day": "1/2", "room": "501"})  # 開催枠でない日
+    assert "error" in t.run("propose_absence", {"teacher": "だれか", "day": "1/17"})
+    assert t.created == []
+
+
+def test_repeated_tool_call_is_not_run_twice():
+    runs = []
+    replies = [{"tool_calls": [{"id": "1", "function": {"name": "get_plan", "arguments": '{"day": "1/24"}'}}]},
+               {"tool_calls": [{"id": "2", "function": {"name": "get_plan", "arguments": '{"day": "1/24"}'}}]},
+               {"content": "答え"}]
+    it = iter(replies)
+    client = _llm.LLMClient(chat_transport=lambda m, t: next(it))
+    out = client.chat("s", [{"role": "user", "content": "q"}], [], lambda n, a: runs.append(n) or {"ok": 1}, [])
+    assert out["text"] == "答え" and runs == ["get_plan"]
