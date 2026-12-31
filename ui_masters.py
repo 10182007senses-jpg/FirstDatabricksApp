@@ -1,6 +1,6 @@
 """マスターの画面。「授業」「講師」「教室」「優先度」の一覧と、1つ分をまとめて直す画面。「前の状態に戻す」もここ。
 
-4つとも作りは同じ:一覧の名前を押す → 1枚の画面が開く → 保存。違うところだけを EDITORS に書く。
+4つとも作りは同じ:一覧の行を押す → 1枚の画面が開く → 保存。違うところだけを EDITORS に書く。
 """
 from __future__ import annotations
 
@@ -71,10 +71,10 @@ def _list(kind: str, heads: tuple[str, ...], rows: list[list], tip: str | None =
                                style={"height": "auto"})),
         *[dmc.TableTd(x) for x in cells],
         dmc.TableTd(dmc.Group([dmc.Badge(m, color="orange", variant="light", radius="sm") for m in marks], gap=4)),
-    ]) for (rid, name), *cells, marks in rows]
+    ], className="row-open") for (rid, name), *cells, marks in rows]
     return html.Div([
         dmc.Group([
-            dmc.Group([dmc.Text(f"{len(rows)}件。名前を押すと直せます", size="sm", c="dimmed"),
+            dmc.Group([dmc.Text(f"{len(rows)}件。行を押すと直せます", size="sm", c="dimmed"),
                        info_tip(tip) if tip else None], gap=4),
             dmc.Button(f"{word}を追加", id={"type": f"{kind}-open", "id": ""}, size="sm", radius="md"),
         ], justify="space-between", my="sm"),
