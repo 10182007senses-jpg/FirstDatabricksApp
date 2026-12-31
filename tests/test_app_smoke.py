@@ -49,20 +49,16 @@ def test_layout_and_tabs_render(app_module):
     assert mod.next_action(mod.repo.load(month))[0] == 4
 
 
-def test_masters_are_editable_in_app(app_module):
-    """マスターは画面の中で直せる(授業名・講師・教室・優先教室も)。"""
-    mod = app_module
+def test_master_tab_has_no_sheet_import_or_old_tables(app_module):
+    """マスターは画面だけで直す。デモデータのボタンは、マスターが空のときだけ出す。"""
     from scheduler import sample_data
 
+    mod = app_module
+    assert "デモデータを入れる" in str(mod.render("master", "2026", "12", 0)[0])
     sample_data.seed_masters(mod.repo)
-    rows = mod.parse_master_rows("course", [{"course_id": "c_vfx", "name": "VFX体験2", "genre_id": "g_cg",
-                                             "capacity": "10", "note": ""}])
-    assert rows == [{"course_id": "c_vfx", "name": "VFX体験2", "genre_id": "g_cg", "capacity": 10, "note": None}]
-    rooms = mod.parse_master_rows("course_room", [{"course_id": "c_vfx", "room_id": "r1", "priority": "予備",
-                                                   "sort_order": "2"}])
-    assert rooms == [{"course_id": "c_vfx", "room_id": "r1", "priority": "backup", "sort_order": 2}]
-    keys = mod.parse_master_rows("key_course", [{"course_id": "c_vfx", "substitute_course_id": None}])
-    assert keys == [{"course_id": "c_vfx", "substitute_course_id": None}]
+    body = str(mod.render("master", "2026", "12", 0)[0])
+    assert all(w in body for w in ("授業を追加", "講師を追加", "教室を追加", "系統を追加", "前の状態に戻す"))
+    assert not any(w in body for w in ("調整共有シート", "今までの表", "デモデータを入れる", "DataTable"))
 
 
 def test_quickref_export_matches_sheet_layout(app_module):
@@ -247,22 +243,14 @@ def test_rooms_always_off(app_module):
     assert room in mod.repo.load(month).ctx.rooms
 
 
-def test_saving_rooms_keeps_dedicated_mark(app_module):
-    """専用の教室の印(only_listed)は画面に出さないが、「教室」を保存しても消えない。"""
-    from scheduler import sample_data
+def test_reset_all_keeps_a_way_back_for_masters(app_module):
+    from scheduler import masters, sample_data
 
     mod = app_module
     sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
-    rows = mod.repo.read("room")
-    first = rows[0]["room_id"]
-    mod.repo.replace("room", [{**r, "only_listed": r["room_id"] == first} for r in rows])
-    assert "書かれた授業だけ" not in str(mod.render("master", "2026", "12", 0)[0])
-
-    data = [{"room_id": r["room_id"], "name": r["name"], "usable": "はい"} for r in rows]
-    data[0]["name"] = "工作室"
-    data.append({"name": "新しい教室", "usable": "はい"})
-    mod.repo.replace("room", mod.keep_hidden_columns("room", mod.parse_master_rows("room", data)))
-    saved = {r["name"]: r for r in mod.repo.read("room")}
-    assert saved["工作室"]["only_listed"] is True and saved["工作室"]["room_id"] == first
-    assert not saved["新しい教室"]["only_listed"] and len(saved) == len(rows) + 1
-    assert mod.repo.load("2026-12").ctx.dedicated_rooms == {first}
+    n = len(mod.repo.read("course"))
+    masters.backup(mod.repo, "消す前")
+    mod.repo.reset_all()
+    assert mod.repo.read("course") == []
+    masters.restore(mod.repo, masters.list_backups(mod.repo)[0]["backup_id"])
+    assert len(mod.repo.read("course")) == n

@@ -18,7 +18,7 @@ from datetime import date
 
 import dash
 import dash_mantine_components as dmc
-from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
+from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
 from scheduler import llm, manager, masters, messages, models, quickref, rules, sample_data, sheet_import, solver
@@ -209,8 +209,7 @@ def layout():
             html.Div(id="unload-guard", style={"display": "none"}),
             dcc.Download(id="download"),
             qr_modal(),
-            ui_masters.course_modal(),
-            ui_masters.restore_modal(),
+            *ui_masters.modals(),
             dmc.Modal(id="leave-modal", title="保存していない変更があります", centered=True, radius="md", children=[
                 dmc.Text("このまま移ると、直した内容は消えます。先に保存ボタンを押してください。", size="sm"),
                 dmc.Group([
@@ -278,7 +277,7 @@ def readiness(bundle) -> list[dict]:
     offered = {t for (t, s) in c.availability if s in c.slots}
     return [
         {"label": "講師・体験授業・教室のマスター", "ok": bool(active and c.courses and c.rooms), "must": True,
-         "todo": "「マスター」で調整共有シートを取り込む", "tab": "master"},
+         "todo": "「マスター」で授業・講師・教室を足す", "tab": "master"},
         {"label": f"開催枠({len(c.slots)}枠)", "ok": bool(c.slots), "must": True,
          "todo": "「① 準備」で開催日の午前・午後を選んで保存する", "tab": "prep"},
         {"label": f"講師の対応可能日({len(offered)}人・{len(c.availability)}件)", "ok": bool(c.availability),
@@ -355,10 +354,7 @@ for _input in [
     Input({"type": "av", "t": ALL, "s": ALL}, "checked"),
     # 表は、先生が編集・行の削除をしたときだけ変わる data_timestamp を見る
     Input("blocks-table", "data_timestamp"),
-    Input({"type": "master", "name": ALL}, "data_timestamp"),
     Input({"type": "setting", "key": ALL}, "value"),
-    # マスターの「行を追加」(使えない教室・割り当て表の行の追加は、それぞれのコールバックで変更ありにしている)
-    Input({"type": "master-add", "name": ALL}, "n_clicks"),
 ]:
     app.callback(Output("dirty", "data", allow_duplicate=True), _input, prevent_initial_call=True)(_mark_dirty)
 
@@ -415,7 +411,7 @@ def clear_notice(*_):
 def prep_tab(bundle):
     c = bundle.ctx
     if not c.teachers or not c.rooms or not c.courses:
-        return alert("先に「マスター」で調整共有シート(体験授業一覧・教室)を取り込んでください。"
+        return alert("先に「マスター」で授業・講師・教室を足してください。"
                      "動きを試すだけなら、マスターの「デモデータを入れる」が使えます。", "info")
     return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle)])
 
@@ -1154,231 +1150,18 @@ def mark_sent(_, year, month):
 
 # ================================================================ マスター
 
-# マスターの多くは調整共有シートから取り込みます(先生はスプレッドシートを直す)。
-# シートに列がない「系統」「代わりの系統」「代わりの教室(R11)」と、体験授業の系統だけをこの画面で直します。
-# (テーブル, タブ名, 説明, [(列, 見出し, 種類, この画面で直せるか)])  種類: text / bool / date / int / ref:参照先 / priority
-MASTERS = [
-    ("course", "体験授業", "体験授業一覧から取り込んだ授業。この画面でも直せます(調整共有シートを取り込み直すと、シートの内容で上書きされます)。",
-     [("name", "体験授業名", "text", True), ("genre_id", "系統", "ref:genre", True),
-      ("capacity", "定員目安", "int", True), ("note", "備考・準備事項", "text", True)]),
-    ("course_priority", "授業の優先度", "系統ごとの授業の順位(1 がいちばん優先)。調整共有シート「優先度」から取り込みます。"
-     "1つの授業が複数の系統に載ることがあります。表にない授業は、どれも同じ順位で各系統の最後になります。",
-     [("genre_id", "系統", "ref:genre", True), ("course_id", "体験授業", "ref:course", True),
-      ("rank", "順位", "int", True)]),
-    ("key_course", "重点授業", "優先度の表の黄色いマスの授業。2週続けて空けないように、前に開いてから1週間たつと先に入れます"
-     "(ルール一覧 No.5)。入れられないときは「代わりの授業」を入れます(例:デジタルイラスト → キャラクターデザイン)。",
-     [("course_id", "重点授業", "ref:course", True), ("substitute_course_id", "代わりの授業", "optref:course", True)]),
-    ("course_conflict", "同時に入れない授業", "同じ時間(同じ枠)に入れない授業の組(例:デジタルアニメとデジタルイラスト)。"
-     "案を作るときに避け、保存のときにも確かめます。",
-     [("course_id", "体験授業", "ref:course", True), ("other_course_id", "同時に入れない授業", "ref:course", True)]),
-    ("teacher_priority", "講師の優先順位", "同じ授業なら上の行の講師ほど優先(1 がいちばん)。体験授業一覧の行の順から取り込みます。",
-     [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
-      ("rank", "優先順位", "int", True)]),
-    ("teacher", "講師", "体験授業一覧の講師名から取り込みます。メールアドレスはフォーム回答の照合で覚えます。",
-     [("name", "名前", "text", True), ("active", "在籍中", "bool", True), ("email", "メールアドレス", "text", True)]),
-    ("teacher_course", "講師×授業", "どの講師がどの体験授業を担当できるか(1つの授業を複数の講師が担当します)。",
-     [("teacher_id", "講師", "ref:teacher", True), ("course_id", "体験授業", "ref:course", True)]),
-    ("course_room", "授業×教室", "体験授業一覧の「優先して入れる教室」「予備教室」。優先→予備の順、同じ区分なら順番の小さい教室から使います。",
-     [("course_id", "体験授業", "ref:course", True), ("room_id", "教室", "ref:room", True),
-      ("priority", "区分", "priority", True), ("sort_order", "順番", "int", True)]),
-    ("room", "教室", "教室シートから取り込みます。「使う」が「いいえ」の教室は割り当てに使いません(いつも使えない教室)。"
-     "第一校舎の使える教室が埋まるまで授業を入れます。",
-     [("name", "教室名", "text", True), ("usable", "使う", "bool", True)]),
-    ("room_alternative", "代わりの教室", "工事中などに、元の教室の授業を入れてよい教室と期限(R11。ルール一覧 No.4)。"
-     "ここに書いた教室(第三校舎など)は、代わりとしてだけ使います。日付は 2027-02-28 の形で入れます。",
-     [("room_id", "元の教室", "ref:room", True), ("alt_room_id", "代わりの教室", "ref:room", True),
-      ("valid_until", "期限", "date", True), ("note", "メモ", "text", True)]),
-    ("course_software", "授業×ソフト", "授業に必要なソフト。ここにあるソフトが入った教室にだけ割り当てます(R2)。",
-     [("course_id", "体験授業", "ref:course", True), ("software_id", "ソフト", "ref:software", True)]),
-    ("room_software", "教室×ソフト", "教室シートの「必要な教室環境/ソフト」。確認日が古いと警告が出ます(R10)。",
-     [("room_id", "教室", "ref:room", True), ("software_id", "ソフト", "ref:software", True),
-      ("valid_from", "使える開始日", "date", True), ("valid_to", "使える終了日", "date", True),
-      ("confirmed_on", "確認日", "date", True)]),
-    ("software", "ソフト", "教室シートに出てくるソフト。", [("name", "ソフト名", "text", True)]),
-    ("genre", "系統", "体験授業一覧の「分野」。", [("name", "系統名", "text", True)]),
-]
-MASTER_SPEC = {name: cols for name, _, _, cols in MASTERS}
-ID_COLUMN = {"teacher": "teacher_id", "course": "course_id", "genre": "genre_id",
-             "room": "room_id", "software": "software_id"}
-YES_NO = [{"label": "はい", "value": "はい"}, {"label": "いいえ", "value": "いいえ"}]
-
-
 def master_tab(bundle):
-    names = {t: {r[ID_COLUMN[t]]: r["name"] for r in repo.read(t)} for t in ID_COLUMN}
-    tabs, panels = [], []
-    for table, label, hint, cols in MASTERS:
-        rows = repo.read(table)
-        editable = any(e for *_, e in cols)
-        data, columns, dropdown = [], [], {}
-        for field, title, kind, can_edit in cols:
-            col = {"name": title, "id": field, "editable": can_edit}
-            if kind == "bool" and can_edit:
-                col["presentation"] = "dropdown"
-                dropdown[field] = {"clearable": False, "options": YES_NO}
-            elif (kind.startswith("ref:") or kind.startswith("optref:")) and can_edit:
-                col["presentation"] = "dropdown"
-                dropdown[field] = {"clearable": kind.startswith("optref:"),
-                                   "options": [{"label": n, "value": i} for i, n in
-                                               sorted(names[kind.split(":")[1]].items(), key=lambda x: x[1])]}
-            elif kind == "priority" and can_edit:
-                col["presentation"] = "dropdown"
-                dropdown[field] = {"clearable": False, "options": [{"label": v, "value": v}
-                                                                   for v in PRIORITY_LABEL.values()]}
-            columns.append(col)
-        for r in rows:
-            row = dict(r)
-            for field, _, kind, can_edit in cols:
-                value = r.get(field)
-                if kind == "bool":
-                    row[field] = "いいえ" if value is False else "はい"
-                elif kind == "date":
-                    row[field] = value.isoformat() if value else ""
-                elif kind == "priority":
-                    row[field] = PRIORITY_LABEL.get(value, value)
-                elif kind.startswith("ref:") and not can_edit:
-                    row[field] = names[kind[4:]].get(value, value)
-            data.append(row)
-        first_field, _, first_kind, _ = cols[0]
-        if table in ("course", "teacher", "room"):
-            data = masters.ordered(data)
-        else:
-            data.sort(key=lambda r: str(names.get(first_kind[4:], {}).get(r[first_field], r[first_field]) or ""))
-        tabs.append(dmc.TabsTab(f"{label}({len(data)})", value=table,
-                                rightSection=None if not editable else dmc.Badge("編集", size="xs", variant="light")))
-        panels.append(dmc.TabsPanel(html.Div([
-            dmc.Group([dmc.Text(label, size="sm", fw=500), info_tip(hint)], gap=4, my="sm"),
-            dash_table.DataTable(id={"type": "master", "name": table}, data=data, columns=columns,
-                                 dropdown=dropdown, editable=editable,
-                                 row_deletable=editable,
-                                 page_size=50, **TABLE_STYLE),
-            dmc.Group([
-                button("行を追加", {"type": "master-add", "name": table}),
-                button(f"「{label}」を保存", {"type": "master-save", "name": table}, primary=True),
-            ], gap="xs", mt="sm") if editable else None,
-        ]), value=table))
+    c = bundle.ctx
+    empty = not (c.courses or c.teachers or c.rooms or c.unused_rooms)
     demo = dcc.ConfirmDialogProvider(
         dmc.Button("デモデータを入れる", variant="subtle", color="gray", size="sm"), id="demo-seed",
-        message="マスターをすべて架空のデモデータに置き換え、表示中の月に開催枠と対応可能日を入れます。よろしいですか?")
-    old_tables = html.Div([
-        section(
-            "調整共有シートから取り込む",
-            dmc.Group([
-                upload_button("master-upload", "調整共有シートの Excel を選ぶ", accept=".xlsx"),
-                # 過去の早見表の取り込みは今は使わないので隠す(仕組みは残す。戻すときは display を外す)
-                html.Div(upload_button("history-upload", "過去の早見表の Excel を選ぶ", accept=".xlsx"),
-                         style={"display": "none"}),
-                demo,
-            ], gap="xs"),
-            hint="「体験授業一覧」(授業・講師・必要なソフト・優先教室・予備教室・定員)と「教室」(教室ごとのソフト)を読み込みます。"
-                 "取り込んだあとは、下の表でこの画面の中だけで直せます(取り込み直すと、シートの内容で上書きされます。重点授業の代わりの授業は残ります)。"
-                 "「優先度」シート(系統ごとの授業の順位)と、体験授業一覧の講師の行の順(優先する講師が上)も一緒に読み、"
-                 "案はこの順に組みます。",
-        ),
-        # 保存して画面を読み直しても、開いていたタブに戻る
-        dmc.Tabs([dmc.TabsList(tabs)] + panels, id="master-tabs", value="course", persistence=True,
-                 persistence_type="session"),
-    ])
+        message="架空のデモデータを入れ、表示中の月に開催枠と対応可能日を入れます。よろしいですか?")
     return html.Div([
-        dmc.Group([ui_masters.restore_button()], justify="flex-end"),
-        dmc.Tabs([
-            dmc.TabsList([dmc.TabsTab("授業", value="course"), dmc.TabsTab("今までの表", value="tables")]),
-            dmc.TabsPanel(ui_masters.course_list(repo, bundle), value="course"),
-            dmc.TabsPanel(old_tables, value="tables", pt="md"),
-        ], id="master-view", value="course", persistence=True, persistence_type="session"),
+        dmc.Group([demo if empty else None, ui_masters.restore_button()], justify="flex-end"),
+        # 過去の早見表の取り込みは今は使わないので隠す(仕組みは残す。戻すときは display を外す)
+        html.Div(upload_button("history-upload", "過去の早見表の Excel を選ぶ", accept=".xlsx"), style={"display": "none"}),
+        ui_masters.tabs(repo, bundle),
     ])
-
-
-@app.callback(Output({"type": "master", "name": MATCH}, "data"),
-              Input({"type": "master-add", "name": MATCH}, "n_clicks"),
-              State({"type": "master", "name": MATCH}, "data"), State({"type": "master", "name": MATCH}, "id"),
-              prevent_initial_call=True)
-def add_master_row(n, data, table_id):
-    if not n:
-        raise PreventUpdate
-    blank = {field: ("はい" if kind == "bool" else None if "ref:" in kind else "")
-             for field, _, kind, _ in MASTER_SPEC[table_id["name"]]}
-    return (data or []) + [blank]
-
-
-def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
-    """画面で直した表を、テーブルの行に戻す。"""
-    spec = MASTER_SPEC[table]
-    id_col = ID_COLUMN.get(table)
-    rows, seen = [], set()
-    for n, raw in enumerate(data or [], start=1):
-        row = {}
-        for field, title, kind, _ in spec:
-            value = raw.get(field)
-            if kind == "bool":
-                row[field] = value != "いいえ"
-            elif kind == "date":
-                text = str(value or "").strip().replace("/", "-")
-                try:
-                    row[field] = date.fromisoformat(text) if text else None
-                except ValueError:
-                    raise ValueError(f"{n}行目の「{title}」は 2027-02-28 の形で入れてください(入力:{value})")
-            elif kind == "priority":
-                back = {v: k for k, v in PRIORITY_LABEL.items()}
-                row[field] = back.get(value, value) if value else None
-            elif kind == "int":
-                text = str(value if value is not None else "").strip()
-                try:
-                    row[field] = int(float(text)) if text else None
-                except ValueError:
-                    raise ValueError(f"{n}行目の「{title}」は数字で入れてください(入力:{value})")
-            else:
-                row[field] = str(value).strip() if value not in (None, "") else None
-        required = [f for f, _, k, _ in spec if k.startswith("ref:") or k == "priority" or (k == "text" and f == "name")]
-        if any(row[f] is None for f in required):
-            if all(row[f] is None for f in required):
-                continue  # 空行は捨てる
-            raise ValueError(f"{n}行目に空欄があります。埋めるか、行を削除してください")
-        key = row["name"] if id_col else tuple(row[f] for f in required)
-        if key in seen:
-            raise ValueError(f"{n}行目が他の行と重複しています")
-        seen.add(key)
-        if id_col:
-            row[id_col] = raw.get(id_col) or f"{table[0]}_{new_id()}"
-        rows.append(row)
-    return rows
-
-
-def keep_hidden_columns(table: str, rows: list[dict]) -> list[dict]:
-    """画面に出していない列(教室の only_listed など)は、保存しても今の値のままにする。"""
-    id_col = ID_COLUMN.get(table)
-    if not id_col:
-        return rows
-    shown = {field for field, *_ in MASTER_SPEC[table]}
-    old = {r[id_col]: {k: v for k, v in r.items() if k not in shown} for r in repo.read(table)}
-    return [{**old.get(row[id_col], {}), **row} for row in rows]
-
-
-@app.callback(*NOTICE, Input({"type": "master-save", "name": ALL}, "n_clicks"),
-              State({"type": "master", "name": ALL}, "data"), State({"type": "master", "name": ALL}, "id"),
-              prevent_initial_call=True)
-@action
-def save_master(_, all_data, ids):
-    table = ctx.triggered_id["name"]
-    data = next(d for d, i in zip(all_data, ids) if i["name"] == table)
-    rows = keep_hidden_columns(table, parse_master_rows(table, data))
-    label = next(lbl for name, lbl, _, _ in MASTERS if name == table)
-    masters.backup(repo, f"表「{label}」を直す前")
-    repo.replace(table, rows)
-    return done(f"「{label}」を{len(rows)}件保存しました。")
-
-
-def imported(counts, notes):
-    text = "取り込みました:" + "、".join(
-        f"{lbl}{counts[t]}件" for t, lbl in (("course", "体験授業"), ("teacher", "講師"), ("room", "教室"),
-                                            ("course_room", "授業×教室"), ("course_priority", "授業の優先度"))
-        if t in counts)
-    return done(text, "warning" if notes else "success", notes)
-
-
-@app.callback(*NOTICE, Input("master-upload", "contents"), prevent_initial_call=True)
-@action
-def import_sheet_upload(contents):
-    return imported(*manager.import_masters_from_book(repo, sheet_import.read_workbook(upload_bytes(contents))))
 
 
 @app.callback(*NOTICE, Input("history-upload", "contents"), prevent_initial_call=True)
@@ -1507,7 +1290,7 @@ def danger_zone(bundle):
         dmc.Button("すべてのデータを消す", variant="filled", color="red", size="sm", radius="md"),
         id="reset-all",
         message="マスター・設定・すべての月の開催枠・割り当て・連絡文・取り込んだ実績を、すべて消します。"
-                "消したデータは元に戻せません。よろしいですか?")
+                "あとで戻せるのはマスターだけです(「マスター」の「前の状態に戻す」)。よろしいですか?")
     return dmc.Paper([
         dmc.Text("データを消す", fw=600, size="sm", c="red"),
         dmc.Text("消す前に「CSVで保存」で控えを取る", size="xs", c="dimmed", mb="sm"),
@@ -1527,8 +1310,9 @@ def reset_month(_, year, month):
 @app.callback(*NOTICE, Input("reset-all", "submit_n_clicks"), prevent_initial_call=True)
 @action
 def reset_all(_):
+    masters.backup(repo, "すべてのデータを消す前")
     repo.reset_all()
-    return done("すべてのデータを消しました。「マスター」で調整共有シートを取り込むところから始めてください。")
+    return done("すべてのデータを消しました。マスターは「前の状態に戻す」で戻せます。")
 
 
 @app.callback(*NOTICE, Input("settings-reset", "submit_n_clicks"), prevent_initial_call=True)

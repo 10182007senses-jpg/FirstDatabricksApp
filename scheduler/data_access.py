@@ -398,9 +398,10 @@ class Repo:
         return counts
 
     def reset_all(self) -> None:
-        """すべてのテーブルを空にする(テーブル自体は残す)。"""
+        """すべてのテーブルを空にする(テーブル自体は残す)。マスターの控えだけは、戻せるように残す。"""
         for t in schema.TABLES:
-            self.delete(t)
+            if t != "master_backup":
+                self.delete(t)
 
     def save_slots(self, month: str, picks: list[tuple[date, str]]) -> None:
         first, last = month_range(month)

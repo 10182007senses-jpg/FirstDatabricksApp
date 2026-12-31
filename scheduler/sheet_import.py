@@ -151,7 +151,7 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
                                   "confirmed_on": date.today()})
     if kept_off:
         notes.append("「いつも使わない教室」のままにしました:" + "、".join(kept_off)
-                     + "。使うときは「① 準備」の「使えない教室」で外してください")
+                     + "。使うときは「マスター」の「教室」で「使う」にしてください")
     room_by_name = {r["name"]: r["room_id"] for r in rooms}
     room_soft_ids = {r["software_id"] for r in room_software}
 

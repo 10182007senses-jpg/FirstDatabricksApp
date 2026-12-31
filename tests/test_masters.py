@@ -27,7 +27,8 @@ def new_course(repo, **kw):
     ids = {t: [r[f"{t}_id"] for r in repo.read(t)] for t in ("genre", "teacher", "room", "course")}
     return {"name": "新しい授業", "genre_id": ids["genre"][0], "capacity": 8, "note": "PC",
             "teachers": [ids["teacher"][2], ids["teacher"][0]], "main": [ids["room"][1]], "backup": [ids["room"][0]],
-            "software": [], "conflicts": [ids["course"][0]], **kw}
+            "software": [], "conflicts": [ids["course"][0]],
+            "key": True, "substitute": ids["course"][1], **kw}
 
 
 def test_add_course_goes_last_and_reads_back(repo):
@@ -143,3 +144,117 @@ def test_screen_lists_courses_in_order(tmp_path, monkeypatch):
     assert names[-1] == "あああ最後に足した授業"  # 名前順なら先頭になる
     spots = [body.index(f"children='{n}'") for n in names]
     assert spots == sorted(spots) and "講師がいない" in body
+
+
+# ---------------------------------------------------------------- 講師・教室・優先度
+
+DETAILS = [("teacher", masters.teacher_detail, masters.save_teacher), ("room", masters.room_detail, masters.save_room),
+           ("genre", masters.genre_detail, masters.save_genre), ("course", masters.course_detail, masters.save_course)]
+
+
+@pytest.mark.parametrize("table,detail,save", DETAILS)
+def test_every_row_saves_back_unchanged(repo, table, detail, save):
+    before = snap(repo)
+    for r in repo.read(table):
+        save(repo, r[f"{table}_id"], detail(repo, r[f"{table}_id"]))
+    assert snap(repo) == before and masters.list_backups(repo) == []
+
+
+def test_teacher_add_edit_delete(repo):
+    cs = [c["course_id"] for c in masters.ordered(repo.read("course"))][:3]
+    before = {c: masters.course_detail(repo, c)["teachers"] for c in cs}
+    tid = masters.save_teacher(repo, None, {"name": "山本 花先生", "email": "a@example.com", "courses": cs[:2]})
+    assert masters.teacher_detail(repo, tid) == {"name": "山本 花", "active": True, "email": "a@example.com", "courses": cs[:2]}
+    assert masters.course_detail(repo, cs[0])["teachers"] == before[cs[0]] + [tid]  # 優先順のいちばん下
+    assert masters.ordered(repo.read("teacher"))[-1]["teacher_id"] == tid
+    masters.save_teacher(repo, tid, {**masters.teacher_detail(repo, tid), "courses": [cs[2]], "active": False})
+    assert masters.course_detail(repo, cs[0])["teachers"] == before[cs[0]]
+    assert not repo.load(MONTH).ctx.teachers[tid].active
+    for bad in ({"name": ""}, {"name": "山本花"}, {"name": "別の人", "email": "A@example.com"}):
+        with pytest.raises(masters.MasterError):
+            masters.save_teacher(repo, None, bad)
+    masters.delete_teacher(repo, tid)
+    assert all(tid not in str(repo.read(t)) for t in MASTER_TABLES)
+
+
+def test_teacher_in_use_is_not_deleted(repo):
+    sample_data.seed_month(repo, MONTH)
+    with pytest.raises(masters.MasterError):
+        masters.delete_teacher(repo, repo.read("availability")[0]["teacher_id"])
+
+
+def test_room_software_dates_and_alternatives(repo):
+    today = date(2026, 12, 31)
+    rid = next(r["room_id"] for r in repo.read("room_software"))
+    other = next(r["room_id"] for r in repo.read("room") if r["room_id"] != rid)
+    repo.replace("room", [{**r, "only_listed": r["room_id"] == rid} for r in repo.read("room")])
+    d = masters.room_detail(repo, rid)
+    s0 = d["software"][0]
+    masters.save_room(repo, rid, {**d, "name": "工作室", "new_software": "Blender、 My Tool",
+                                  "dates": {s0: {"from": "", "to": "2027-02-28"}},
+                                  "alternatives": [other], "alt_until": "2027/3/31", "alt_note": "工事"}, today)
+    after = masters.room_detail(repo, rid)
+    names = {s["software_id"]: s["name"] for s in repo.read("software")}
+    assert {"Blender", "My Tool"} <= {names[s] for s in after["software"]}
+    assert after["dates"][s0]["to"] == "2027-02-28" and after["alt_until"] == "2027-03-31"
+    rows = {r["software_id"]: r for r in repo.read("room_software", "room_id = ?", [rid])}
+    assert rows[s0]["confirmed_on"] == date(2026, 11, 1)  # 前からあるソフトの確認日は変えない
+    assert all(r["confirmed_on"] == today for s, r in rows.items() if s not in d["software"])
+    ctx = repo.load(MONTH).ctx
+    assert rid in ctx.dedicated_rooms and ctx.room_name(rid) == "工作室"  # 専用の教室の印は消えない
+    masters.save_room(repo, rid, {**after, "confirm": True}, today)
+    assert {r["confirmed_on"] for r in repo.read("room_software", "room_id = ?", [rid])} == {today}
+    for bad in ({"alternatives": [rid]}, {"dates": {s0: {"from": "2027-03-01", "to": "2027-02-01"}}},
+                {"alt_until": "来月"}, {"dates": {s0: {"from": "2027-02-30", "to": ""}}}):
+        with pytest.raises(masters.MasterError):
+            masters.save_room(repo, rid, {**after, **bad}, today)
+
+
+def test_last_usable_room_cannot_be_turned_off(repo):
+    rooms = [r["room_id"] for r in repo.read("room")]
+    for r in rooms[1:]:
+        masters.save_room(repo, r, {**masters.room_detail(repo, r), "usable": False})
+    with pytest.raises(masters.MasterError):
+        masters.save_room(repo, rooms[0], {**masters.room_detail(repo, rooms[0]), "usable": False})
+    with pytest.raises(masters.MasterError):
+        masters.delete_room(repo, rooms[0])
+    masters.delete_room(repo, rooms[1])
+    assert all(rooms[1] not in str(repo.read(t)) for t in MASTER_TABLES)
+
+
+def test_genre_order_with_ties(repo):
+    cs = [c["course_id"] for c in repo.read("course")][:4]
+    gid = masters.save_genre(repo, None, {"name": "新しい系統", "items": [
+        {"id": cs[0], "tie": False}, {"id": cs[1], "tie": True}, {"id": cs[2], "tie": False}]})
+    ctx = repo.load(MONTH).ctx
+    assert [ctx.genre_rank[(gid, c)] for c in cs[:3]] == [1, 1, 2]
+    items = masters.genre_detail(repo, gid)["items"]
+    assert items == [{"id": cs[0], "tie": False}, {"id": cs[1], "tie": True}, {"id": cs[2], "tie": False}]
+    # 先頭を外すと、同じ順位だった授業が先頭になり、次の授業の順位の区切りは残る
+    assert masters.move_item(items, 0, 0) == [{"id": cs[1], "tie": False}, {"id": cs[2], "tie": False}]
+    assert [x["id"] for x in masters.move_item(items, 2, -1)] == [cs[0], cs[2], cs[1]]
+    assert masters.move_item(items, 0, -1) == items
+    masters.delete_genre(repo, gid)
+    with pytest.raises(masters.MasterError):
+        masters.delete_genre(repo, next(c["genre_id"] for c in repo.read("course")))
+
+
+def test_load_masters_tool(tmp_path, monkeypatch):
+    """最初の1回の取り込み。シートの順に並び、入れた状態が「最初の状態」になる。"""
+    from openpyxl import Workbook
+
+    from tests.test_sheet_import import COURSE_ROWS, ROOM_ROWS
+    from tools import load_masters
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, rows in (("体験授業一覧", COURSE_ROWS), ("教室", ROOM_ROWS)):
+        ws = wb.create_sheet(name)
+        for row in rows:
+            ws.append(row)
+    wb.save(tmp_path / "s.xlsx")
+    db = str(tmp_path / "l.db")
+    assert load_masters.main([str(tmp_path / "s.xlsx"), "--sqlite", db]) == 0
+    r = Repo(SqliteBackend(db))
+    assert [c["name"] for c in masters.ordered(r.read("course"))] == ["ゲーム制作体験", "手描きイラスト体験", "ロボット体験"]
+    assert [b["initial"] for b in masters.list_backups(r)] == [True]
