@@ -336,11 +336,6 @@ def free_teacher_ids(day, assignments: list[Assignment], ctx: Context) -> list[t
     return out
 
 
-def free_teachers(day, assignments: list[Assignment], ctx: Context) -> list[str]:
-    """その日に空いている講師の表示名。表の右に書いて、先生が差し替えに使う。"""
-    return [label for _, label in free_teacher_ids(day, assignments, ctx)]
-
-
 def _improve_rooms(assignments: list[Assignment], ctx: Context) -> list[Assignment]:
     """先に入れた授業が後の授業の「優先教室」をふさいでいることがあるので、教室を入れ替えて直す。
 

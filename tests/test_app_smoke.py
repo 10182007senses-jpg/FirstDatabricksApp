@@ -49,20 +49,16 @@ def test_layout_and_tabs_render(app_module):
     assert mod.next_action(mod.repo.load(month))[0] == 4
 
 
-def test_masters_are_editable_in_app(app_module):
-    """マスターは画面の中で直せる(授業名・講師・教室・優先教室も)。"""
-    mod = app_module
+def test_master_tab_has_no_sheet_import_or_old_tables(app_module):
+    """マスターは画面だけで直す。デモデータのボタンは、マスターが空のときだけ出す。"""
     from scheduler import sample_data
 
+    mod = app_module
+    assert "デモデータを入れる" in str(mod.render("master", "2026", "12", 0)[0])
     sample_data.seed_masters(mod.repo)
-    rows = mod.parse_master_rows("course", [{"course_id": "c_vfx", "name": "VFX体験2", "genre_id": "g_cg",
-                                             "capacity": "10", "note": ""}])
-    assert rows == [{"course_id": "c_vfx", "name": "VFX体験2", "genre_id": "g_cg", "capacity": 10, "note": None}]
-    rooms = mod.parse_master_rows("course_room", [{"course_id": "c_vfx", "room_id": "r1", "priority": "予備",
-                                                   "sort_order": "2"}])
-    assert rooms == [{"course_id": "c_vfx", "room_id": "r1", "priority": "backup", "sort_order": 2}]
-    keys = mod.parse_master_rows("key_course", [{"course_id": "c_vfx", "substitute_course_id": None}])
-    assert keys == [{"course_id": "c_vfx", "substitute_course_id": None}]
+    body = str(mod.render("master", "2026", "12", 0)[0])
+    assert all(w in body for w in ("授業を追加", "講師を追加", "教室を追加", "系統を追加", "前の状態に戻す"))
+    assert not any(w in body for w in ("調整共有シート", "今までの表", "デモデータを入れる", "DataTable"))
 
 
 def test_quickref_export_matches_sheet_layout(app_module):
@@ -174,3 +170,87 @@ def test_every_button_has_callback():
     deps = str(app.app.callback_map)
     for bid in ("plan-create", "plan-save", "plan-confirm", "plan-unconfirm", "msg-create"):
         assert f"'{bid}'" in deps or f'"{bid}"' in deps or bid in deps, bid
+
+
+def test_plan_tab_shows_only_what_is_needed(app_module):
+    """② 割り当て案は、件数・満たせていないルール・組めなかった理由を出さない。違反があるときだけ理由を出す。"""
+    from dataclasses import replace
+
+    from scheduler import manager, rules, sample_data
+
+    mod, month = app_module, "2026-12"
+    sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
+    sample_data.seed_month(mod.repo, month)
+    manager.create_plan(mod.repo, month)
+    removed = ("なるべく守るルール", "確認してほしいこと", "組めなかった理由", "先生の手修正")
+
+    def body():
+        return str(mod.render("plan", "2026", "12", 0)[0])
+
+    b = mod.repo.load(month)
+    left_out = b.assignments[0].teacher_id  # 1人を割り当てから外し、前なら理由の一覧が出ていた状態にする
+    mod.repo.save_assignments(month, [x for x in b.assignments if x.teacher_id != left_out])
+    b = mod.repo.load(month)
+    rv = manager.review(b.assignments, b.ctx)
+    assert rv.unplaced and rv.should and not rv.must
+    assert not [w for w in removed + ("必ず守るルールの違反", "確定済みです") if w in body()]
+
+    mod.repo.set_status(month, "confirmed")
+    assert "確定済みです" in body() and not [w for w in removed if w in body()]
+
+    mod.repo.set_status(month, "draft")
+    a = b.assignments[0]
+    other = next(x for x in b.assignments if x.slot_id == a.slot_id and x.room_id != a.room_id)
+    broken = [replace(x, room_id=a.room_id) if x is other else x for x in b.assignments]  # 同じ教室に2つ
+    mod.repo.save_assignments(month, broken)
+    found = rules.check_must(broken, b.ctx)
+    assert found and "必ず守るルールの違反" in body() and found[0].message in body()
+
+
+def test_rooms_always_off(app_module):
+    """「いつも使わない教室」は案に使われず、今の案で使っていれば違反になり、外すと戻る。"""
+    from dash.exceptions import PreventUpdate
+
+    from scheduler import manager, rules, sample_data
+
+    mod, month = app_module, "2026-12"
+    sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
+    sample_data.seed_month(mod.repo, month)
+    manager.create_plan(mod.repo, month)
+    room = mod.repo.load(month).assignments[0].room_id
+    name = mod.repo.load(month).ctx.room_name(room)
+
+    mod.save_rooms_off({room})
+    b = mod.repo.load(month)
+    assert room not in b.ctx.rooms and b.ctx.room_name(room) == name  # 前の案や過去の月でも名前は出る
+    found = [f for f in rules.check_must(b.assignments, b.ctx) if "いつも使わない教室" in f.message]
+    assert found and name in found[0].message
+    body = str(mod.render("prep", "2026", "12", 0)[0])
+    assert "いつも使わない教室" in body and room in body
+
+    manager.create_plan(mod.repo, month)
+    b = mod.repo.load(month)
+    assert b.assignments and room not in {a.room_id for a in b.assignments}
+    assert not rules.check_must(b.assignments, b.ctx)
+
+    with pytest.raises(PreventUpdate):  # 画面を作り直しただけでは「変更あり」にならない
+        mod.mark_rooms_off_dirty([room], [room])
+    assert mod.mark_rooms_off_dirty([], [room]) is True
+    with pytest.raises(ValueError):
+        mod.save_rooms_off({r["room_id"] for r in mod.repo.read("room")})
+
+    mod.save_rooms_off(set())
+    assert room in mod.repo.load(month).ctx.rooms
+
+
+def test_reset_all_keeps_a_way_back_for_masters(app_module):
+    from scheduler import masters, sample_data
+
+    mod = app_module
+    sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
+    n = len(mod.repo.read("course"))
+    masters.backup(mod.repo, "消す前")
+    mod.repo.reset_all()
+    assert mod.repo.read("course") == []
+    masters.restore(mod.repo, masters.list_backups(mod.repo)[0]["backup_id"])
+    assert len(mod.repo.read("course")) == n

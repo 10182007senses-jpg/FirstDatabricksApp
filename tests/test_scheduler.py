@@ -391,8 +391,8 @@ def test_plan_by_priority_keeps_must_rules(repo):
     assert all(len(v) == 1 for v in per_day.values())
 
 
-def test_free_teachers_are_listed_right_of_the_table(repo):
-    """出力する割り当て表の右に、その日に空いている講師の名前を書く(片方の枠だけなら印を付ける)。"""
+def test_free_teachers_are_only_on_screen(repo):
+    """その日に空いている講師は画面用(片方の枠だけなら印を付ける)。早見表 Excel と CSV には書かない。"""
     from io import BytesIO
 
     from openpyxl import load_workbook
@@ -402,14 +402,17 @@ def test_free_teachers_are_listed_right_of_the_table(repo):
     ctx = repo.load(MONTH).ctx
     # 12/6 の対応可能: 青木(終日) 上田(午前) 木村(午前) 小川(午後) 工藤(午後)
     a = Assignment("a1", slot_id_of(D1, "AM"), "c_python", "t_03", "r_401")
-    assert solver.free_teachers(D1, [a], ctx) == ["小川(午後)", "工藤(午後)", "木村(午前)", "青木"]
+    assert [label for _, label in solver.free_teacher_ids(D1, [a], ctx)] == ["小川(午後)", "工藤(午後)", "木村(午前)", "青木"]
 
     csv_text = manager.export_csv([a], ctx)
     head, row = csv_text.lstrip("\ufeff").splitlines()[:2]
-    assert head.endswith(",その日に空いている講師") and row.endswith(",小川(午後)、工藤(午後)、木村(午前)、青木")
+    assert head == "日付,時間帯,体験授業,講師,教室"
+    assert len(row.split(",")) == 5 and not any(t in csv_text for t in ("小川", "工藤", "木村", "青木"))
     ws = load_workbook(BytesIO(quickref.build_quickref([a], ctx))).active
     cells = [str(c.value) for r in ws.iter_rows() for c in r if c.value]
-    assert "その日に空いている講師" in cells and "小川(午後)\n工藤(午後)\n木村(午前)\n青木" in cells
+    assert not any(word in c for c in cells for word in ("空いている講師", "空き教室", "小川", "工藤", "木村", "青木"))
+    width, _ = quickref.layout([a], ctx)
+    assert ws.max_column == 4 + width  # 授業の列で終わり、右に空の列や枠が残らない
 
 
 def test_carried_courses_one_per_genre(repo):
@@ -585,7 +588,7 @@ def test_my_school_in_afternoon_is_warned(repo):
 
 
 def test_quickref_month_title_free_rooms_and_colors(repo):
-    """早見表: 1行目に「◯月」、空き教室の列(lab・第三校舎を除く)、IT とロボットは同じ色。"""
+    """早見表: 1行目に「◯月」、画面に出す空き教室(lab・第三校舎を除く)、IT とロボットは同じ色。"""
     import io
     from openpyxl import load_workbook
     from scheduler import quickref
@@ -601,6 +604,70 @@ def test_quickref_month_title_free_rooms_and_colors(repo):
     first_line = text.splitlines()[0]
     assert not any(f" {r}、" in first_line or first_line.endswith(" " + r) for r in used)
     assert quickref.GENRE_COLORS["IT"] == quickref.GENRE_COLORS["ロボット"]
+
+
+def test_quickref_colors_only_half_day_note(repo):
+    """午前のみ・午後のみの授業は「※…のみ」の文字だけ色が付き、授業名は黒のまま。"""
+    import io
+    from openpyxl import load_workbook
+    from openpyxl.cell.rich_text import CellRichText
+    from scheduler import quickref
+    ctx = repo.load(MONTH).ctx
+    by_period = {p: next(s for s in ctx.slots.values() if s.period == p) for p in ("AM", "PM")}
+    course, teacher, room = next(iter(ctx.courses)), next(iter(ctx.teachers)), next(iter(ctx.rooms))
+    for period, note in (("AM", "※午前のみ"), ("PM", "※午後のみ")):
+        a = Assignment("x", by_period[period].slot_id, course, teacher, room)
+        cell = quickref.day_courses([a], ctx)[by_period[period].day][0]
+        assert quickref.split_name(cell) == (ctx.course_name(course), note)
+        ws = load_workbook(io.BytesIO(quickref.build_quickref([a], ctx)), rich_text=True).active
+        rich = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, CellRichText)]
+        assert len(rich) == 1
+        title, mark = rich[0]
+        assert title.text.strip() == ctx.course_name(course) and title.font.color is None
+        assert mark.text == note and mark.font.color.rgb == "FF" + quickref.HALF_TEXT_COLOR[period]
+
+
+def test_quickref_widens_column_for_long_course_name(repo):
+    """Excel でも授業名が折り返さないように、長い授業名がある列だけ広げる。全角20文字を超える名前は折り返す。"""
+    import io
+    from dataclasses import replace
+    from openpyxl import load_workbook
+    from scheduler import quickref
+    ctx = repo.load(MONTH).ctx
+    slot = min(ctx.slots.values(), key=lambda s: (s.day, s.period))
+    long_id, short_id, over_id = list(ctx.courses)[:3]
+    over = "Webアプリ開発でオリジナルのホームページをつくろう"
+    ctx.courses[long_id] = replace(ctx.courses[long_id], name="オリジナルの二足歩行ロボットを作る体験")
+    ctx.courses[over_id] = replace(ctx.courses[over_id], name=over)
+    ctx.courses[short_id] = replace(ctx.courses[short_id], name="動画編集体験")
+    teacher, room = next(iter(ctx.teachers)), next(iter(ctx.rooms))
+    plan = [Assignment(c, slot.slot_id, c, teacher, room) for c in (long_id, short_id, over_id)]
+    ws = load_workbook(io.BytesIO(quickref.build_quickref(plan, ctx))).active
+    widths = {str(c.value).split("\n")[0]: ws.column_dimensions[c.column_letter].width
+              for row in ws.iter_rows() for c in row if c.value}
+    # 18pt の全角1文字は 24px、列の幅1は約 7px
+    assert widths["オリジナルの二足歩行ロボットを作る体験"] * 7 >= 19 * 24
+    assert widths["Webアプリ開発で"] * 7 < 25 * 24  # 切りのいい所で折り返し、幅は20文字ぶんを超えない
+    assert max(d.height or 0 for d in ws.row_dimensions.values()) == 93  # 2行+「※午前のみ」が入る高さ
+    assert widths["動画編集体験"] == quickref.COURSE_WIDTH
+
+
+def test_wrap_name_breaks_at_natural_places():
+    """長すぎる授業名だけを、言葉の途中を避けて折り返す。"""
+    from scheduler import quickref
+    for name, expected in {
+        "ゲームプログラミング体験": "ゲームプログラミング体験",
+        "オリジナルの二足歩行ロボットを作る体験": "オリジナルの二足歩行ロボットを作る体験",
+        "Webアプリ開発でオリジナルのホームページをつくろう": "Webアプリ開発で\nオリジナルのホームページをつくろう",
+        "Pythonを使用してじゃんけんゲームをつくろう！": "Pythonを使用して\nじゃんけんゲームをつくろう！",
+    }.items():
+        assert quickref.wrap_name(name) == expected
+    for name in ("あ" * 45, "ア" * 45, "A" * 90, "ー" * 45, "ゲームお仕事体験（Unreal Engine 5を使った3Dゲーム制作）",
+                 "Unityで3Dアクションゲームを作ってスマートフォンで遊べるようにしよう（初心者向け）", " ", ""):
+        wrapped = quickref.wrap_name(name)
+        assert wrapped.replace("\n", "").replace(" ", "") == name.replace(" ", "")  # 文字は変えない
+        if "ー" * 3 not in name:
+            assert all(quickref.em_width(x) <= quickref.NAME_MAX_CHARS for x in wrapped.split("\n"))
 
 
 def test_creator_day_max(repo):

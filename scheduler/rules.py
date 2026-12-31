@@ -143,6 +143,11 @@ def check_must(assignments: list[Assignment], ctx: Context) -> list[Finding]:
     for a in assignments:
         slot: Slot | None = ctx.slots.get(a.slot_id)
         ids = (a.assignment_id,)
+        if slot is not None and a.room_id in ctx.unused_rooms:
+            findings.append(Finding("R9", MUST, f"{slot.label}「{ctx.course_name(a.course_id)}」:"
+                                    f"{ctx.room_name(a.room_id)}教室は「いつも使わない教室」です"
+                                    "(案を作り直すか、教室を変えてください)", ids))
+            continue
         missing = [label for label, ok in (
             (f"開催枠({a.slot_id})", slot is not None), (f"講師({a.teacher_id})", a.teacher_id in ctx.teachers),
             (f"授業({a.course_id})", a.course_id in ctx.courses), (f"教室({a.room_id})", a.room_id in ctx.rooms)) if not ok]

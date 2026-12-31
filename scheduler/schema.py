@@ -21,13 +21,14 @@ ER 図からの追加:
 from __future__ import annotations
 
 TABLES: dict[str, list[tuple[str, str]]] = {
-    # ---- マスター(あまり変わらないデータ)
-    "teacher": [("teacher_id", "STRING"), ("name", "STRING"), ("active", "BOOLEAN"), ("email", "STRING")],
+    # ---- マスター(あまり変わらないデータ)。sort_order は画面に並べる順
+    "teacher": [("teacher_id", "STRING"), ("name", "STRING"), ("active", "BOOLEAN"), ("email", "STRING"),
+                ("sort_order", "INT")],
     "genre": [("genre_id", "STRING"), ("name", "STRING"), ("r5_target", "BOOLEAN")],
     "genre_substitute": [("genre_id", "STRING"), ("substitute_genre_id", "STRING")],
     "course": [
         ("course_id", "STRING"), ("name", "STRING"), ("genre_id", "STRING"),
-        ("capacity", "INT"), ("note", "STRING"),
+        ("capacity", "INT"), ("note", "STRING"), ("sort_order", "INT"),
     ],
     "teacher_course": [("teacher_id", "STRING"), ("course_id", "STRING")],
     # 優先度。rank は 1 がいちばん優先
@@ -42,7 +43,8 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     "software": [("software_id", "STRING"), ("name", "STRING")],
     "course_software": [("course_id", "STRING"), ("software_id", "STRING")],
     # only_listed: 体験授業一覧で優先・予備に書かれた授業だけに使う教室(lab1 は機械工作だけ、502・503 は esports など)
-    "room": [("room_id", "STRING"), ("name", "STRING"), ("usable", "BOOLEAN"), ("only_listed", "BOOLEAN")],
+    "room": [("room_id", "STRING"), ("name", "STRING"), ("usable", "BOOLEAN"), ("only_listed", "BOOLEAN"),
+             ("sort_order", "INT")],
     # priority: main / backup。sort_order: 体験授業一覧に書かれた順(優先教室が複数あるとき、先に書かれた教室から使う)
     "course_room": [("course_id", "STRING"), ("room_id", "STRING"), ("priority", "STRING"), ("sort_order", "INT")],
     "room_alternative": [
@@ -79,6 +81,9 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     "week_target": [
         ("adjustment_id", "STRING"), ("week_key", "STRING"), ("genre_id", "STRING"), ("target_count", "INT"),
     ],
+    # マスターの控え(前の状態に戻すため)。initial は「最初の状態」の1件
+    "master_backup": [("backup_id", "STRING"), ("saved_at", "STRING"), ("label", "STRING"),
+                      ("initial", "BOOLEAN"), ("data_json", "STRING")],
     "app_setting": [("setting_key", "STRING"), ("setting_value", "STRING")],
     "availability_raw": [
         ("received_at", "STRING"), ("teacher_name", "STRING"), ("day", "DATE"), ("period", "STRING"),
@@ -87,6 +92,26 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     # 過去の実際の割り当て(体験授業早見表から取り込む)。案を作るとき「いつもの組み合わせ」を優先するのに使う
     "history": [("day", "DATE"), ("period", "STRING"), ("course_id", "STRING"), ("teacher_id", "STRING"),
                 ("room_id", "STRING")],
+    # ---- AI エージェント(spec/SPEC-ai-agent.md)
+    # エージェントの設定(対象月・回答シートの ID・事務の差出人など)。app_setting は画面の設定の保存で丸ごと入れ替わるので分ける
+    "agent_setting": [("setting_key", "STRING"), ("setting_value", "STRING")],
+    # 提案の受け箱。割り当て・マスターを変えるものは、人が承認したときだけ反映する
+    "agent_proposal": [
+        ("proposal_id", "STRING"), ("month", "STRING"), ("kind", "STRING"), ("source", "STRING"),
+        ("title", "STRING"), ("reason", "STRING"), ("changes_json", "STRING"), ("findings_json", "STRING"),
+        ("attachments_json", "STRING"), ("base_hash", "STRING"), ("status", "STRING"),
+        ("created_at", "STRING"), ("decided_at", "STRING"), ("snapshot_json", "STRING"),
+    ],
+    # エージェントが読んだもの(フォームの行・メール)。同じものを二度処理しないための目印
+    "agent_item": [
+        ("source", "STRING"), ("item_key", "STRING"), ("received_at", "STRING"), ("from_addr", "STRING"),
+        ("month", "STRING"), ("status", "STRING"), ("summary", "STRING"), ("detail_json", "STRING"),
+        ("proposal_id", "STRING"), ("processed_at", "STRING"),
+    ],
+    "agent_run": [
+        ("run_id", "STRING"), ("started_at", "STRING"), ("finished_at", "STRING"), ("form_rows", "INT"),
+        ("mails", "INT"), ("proposals", "INT"), ("needs_review", "INT"), ("error", "STRING"),
+    ],
     "sheet_raw": [("sheet_name", "STRING"), ("row_no", "INT"), ("cells_json", "STRING"), ("received_at", "STRING")],
 }
 

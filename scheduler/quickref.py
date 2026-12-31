@@ -5,15 +5,19 @@
 - 1日 = 4行のかたまり。B列 日付、C列 曜日、D列 イベント名・時間帯・集合時間
 - E列から: 1列に体験授業を2つ(上下)。各授業は「授業名」の行と「講師名 教室」の行
 - 午前か午後の片方だけの授業には「※午前のみ」「※午後のみ」を付ける
-- 表の右に「その日に空いている講師」の列(先生が名前を見て差し替えられるように)
+- 空いている講師・空き教室は画面の早見表にだけ出し、Excel と CSV には書かない
 - 授業のマスは系統(分野)ごとに色分けし、表の下に色の見方を付ける
 """
 from __future__ import annotations
 
 import io
+import math
+import unicodedata
 from dataclasses import dataclass
 
 from openpyxl import Workbook
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.cell.text import InlineFont
 from openpyxl.utils import get_column_letter
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
@@ -33,7 +37,7 @@ LEGEND_GROUPS = {"IT": "IT・ロボット", "ロボット": "IT・ロボット"}
 EXTRA_COLORS = ["FFF2CC", "D9F2F2", "EDEDED"]
 NO_GENRE_COLOR = "F2F2F2"
 TEACHER_COLOR = "1E6B3A"  # 講師名・教室の行(濃い緑)
-HALF_TEXT_COLOR = {"AM": "C00000", "PM": "7030A0"}  # 「※午前のみ」「※午後のみ」の授業名の文字色
+HALF_TEXT_COLOR = {"AM": "C00000", "PM": "7030A0"}  # 「※午前のみ」「※午後のみ」の文字色(授業名は黒のまま)
 EXCLUDED_FREE = ("lab",)  # 空き教室に出さない教室(名前の頭)。第三校舎も出さない
 
 
@@ -54,6 +58,14 @@ def cell_color(colors: dict, cell: "Cell") -> str:
 
 def half_period(cell: "Cell") -> str | None:
     return next(iter(cell.periods)) if len(cell.periods) == 1 else None
+
+
+def split_name(cell: "Cell") -> tuple[str, str]:
+    """(授業名, 「※午前のみ」などの注記。両方の時間帯なら空)。"""
+    if half_period(cell) is None:
+        return cell.name, ""
+    title, _, note = cell.name.rpartition("\n")
+    return title, note
 
 
 def legend(ctx: Context) -> list[tuple[str, str]]:
@@ -90,6 +102,85 @@ CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 TIME_TEXT = "集合時間　10:05／13:15\n授業時間　10:20～11:50\n授業時間　13:30～15:00"
 PER_COLUMN = 2  # 1列に上下2つ
 MIN_COLUMNS = 5  # 早見表は E〜I の5列
+COURSE_WIDTH = 55  # Excel の授業の列の幅(長い授業名があれば、その列だけ広げる)
+NAME_MAX_CHARS = 20  # 授業名は全角でこの文字数まで1行。これより長い名前は折り返す(画面と Excel)
+
+
+def em_width(text: str) -> float:
+    """文字の幅(全角1文字を1、半角を0.7とみなす)。"""
+    return sum(1 if unicodedata.east_asian_width(ch) in "WFA" else 0.7 for ch in text)
+
+
+def text_width(text: str, size: int) -> float:
+    """太字で書いた1行が収まる Excel の列の幅。列の幅1は約7ピクセル、全角1文字は文字の大きさの4/3ピクセル。"""
+    return em_width(text) * size * 4 / 3 / 7 + 3  # 3 は左右の余白
+
+
+NO_LINE_START = "ーぁぃぅぇぉっゃゅょァィゥェォッャュョ々、。,.!?！？」』）)】〉》〜～・／/&＆＋+"
+NO_LINE_END = "「『（(【〈《"
+BAD_BREAK = 8.0  # 言葉の途中とみなす切れ目の点
+
+
+def _kind(ch: str) -> str:
+    name = unicodedata.name(ch, "")
+    for kind in ("HIRAGANA", "KATAKANA", "CJK"):
+        if name.startswith(kind):
+            return kind
+    return "WORD" if ch.isalnum() else "MARK"
+
+
+def _break_cost(text: str, i: int) -> float | None:
+    """text[:i] と text[i:] の間で折り返す点(小さいほど切りがいい)。折り返してはいけない所は None。"""
+    a, b = text[i - 1], text[i]
+    if b in NO_LINE_START or a in NO_LINE_END or b == " ":
+        return None
+    if a in " 　・／/、。！？!?&＆＋+」』）)】〉》〜～" or b in NO_LINE_END:
+        return 0.0
+    ka, kb = _kind(a), _kind(b)
+    if ka == "HIRAGANA":
+        if a in "おご" and kb != "HIRAGANA" and (i < 2 or _kind(text[i - 2]) != "HIRAGANA"):
+            return BAD_BREAK  # 「お仕事」「ご案内」
+        if a in "をで" or text[i - 2:i] == "して":
+            return 0.5
+        return 1.0 if kb != "HIRAGANA" else BAD_BREAK + 2
+    if kb == "HIRAGANA":
+        return BAD_BREAK  # 「ページ|を」「作|る」
+    return 3.0 if ka != kb else BAD_BREAK * 2  # 「ゲーム|制作」は切ってもよい。同じ種類の文字の途中は最後の手段
+
+
+def wrap_name(title: str) -> str:
+    """長すぎる授業名(NAME_MAX_CHARS 超え)に、切りのいい所で改行を入れる。短い名前は1行のまま返す。
+
+    言葉の切れ目(助詞のあと、文字の種類が変わる所、記号のあと)を選び、行の長さもなるべくそろえる。
+    画面と Excel の両方がこれを使うので、同じ場所で折り返す。
+    """
+    text = " ".join(title.split())
+    total = em_width(text)
+    if total <= NAME_MAX_CHARS:
+        return text
+    costs = {i: c for i in range(1, len(text)) if (c := _break_cost(text, i)) is not None}
+    fewest = math.ceil(total / NAME_MAX_CHARS)
+    found = []
+    for lines in (fewest, fewest + 1):  # 言葉の途中でしか切れないなら、1行増やしてもよい
+        ideal = total / lines
+        best: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}  # 終わりの位置 -> (点, 切った位置)
+        for n in range(1, lines + 1):
+            nxt: dict[int, tuple[float, tuple[int, ...]]] = {}
+            for end in ([len(text)] if n == lines else costs):
+                for start, (cost, cuts) in best.items():
+                    width = em_width(text[start:end].strip())
+                    if start < end and width <= NAME_MAX_CHARS:
+                        c = cost + abs(width - ideal) * 0.05 + costs.get(end, 0.0)
+                        if end not in nxt or c < nxt[end][0]:
+                            nxt[end] = (c, cuts + (end,))
+            best = nxt
+        if len(text) in best:
+            cost, cuts = best[len(text)]
+            found.append((cost + (lines - fewest) * 5, cuts))
+    if not found:
+        return text
+    cuts = min(found)[1]
+    return "\n".join(text[a:b].strip() for a, b in zip((0,) + cuts, cuts))
 
 
 @dataclass
@@ -189,10 +280,6 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.merge_cells(start_row=3, start_column=2, end_row=3, end_column=4)
     put(3, first, "1日最大2つ　選べる体験授業", size=26)
     ws.merge_cells(start_row=3, start_column=first, end_row=3, end_column=last)
-    extra = last + 1  # その日に空いている講師の列
-    put(3, extra, "その日に空いている講師", size=18)
-    rooms_col = extra + 1  # 空き教室の列
-    put(3, rooms_col, "空き教室\n(lab・第三校舎を除く)", size=16)
     ws.row_dimensions[3].height = 69
 
     row = 4
@@ -210,25 +297,25 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
             top = row + (i // width) * 2
             if cell is not None:
                 fill = PatternFill("solid", fgColor="FF" + cell_color(colors, cell))
-                name = put(top, col, cell.name, fill=fill)
-                half = half_period(cell)
-                if half:
-                    name.font = Font(name=FONT, size=18, bold=True, color="FF" + HALF_TEXT_COLOR[half])
+                title, note = split_name(cell)
+                title = wrap_name(title)
+                name = put(top, col, title, fill=fill)
+                if note:  # 「※午前のみ」「※午後のみ」の文字だけ色を変える
+                    base = {"rFont": FONT, "sz": 18, "b": True}
+                    name.value = CellRichText(
+                        TextBlock(InlineFont(**base), title + "\n"),
+                        TextBlock(InlineFont(**base, color="FF" + HALF_TEXT_COLOR[half_period(cell)]), note))
                 who = put(top + 1, col, cell.who, fill=fill)
                 who.font = Font(name=FONT, size=13, bold=True, color="FF" + TEACHER_COLOR)
             else:
                 put(top, col, None)
                 put(top + 1, col, None)
-        cand = put(row, extra, "\n".join(label for _, label in b.free) or None, size=12)
-        cand.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-        cand.font = Font(name=FONT, size=12)
-        ws.merge_cells(start_row=row, start_column=extra, end_row=row + 3, end_column=extra)
-        fr = put(row, rooms_col, b.free_rooms or None, size=12)
-        fr.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-        fr.font = Font(name=FONT, size=12)
-        ws.merge_cells(start_row=row, start_column=rooms_col, end_row=row + 3, end_column=rooms_col)
-        for r, h in zip(range(row, row + 4), (87.75, 36, 87.75, 36)):
-            ws.row_dimensions[r].height = h
+        for k, h in enumerate((87.75, 36, 87.75, 36)):
+            if k % 2 == 0:  # 折り返した授業名と「※午前のみ」が切れない高さにする(1行 約31)
+                lines = [len(wrap_name(title).split("\n")) + bool(note)
+                         for title, note in (split_name(c) for c in b.cells[k // 2 * width:(k // 2 + 1) * width] if c)]
+                h = max([h] + [31 * n for n in lines])
+            ws.row_dimensions[row + k].height = h
         row += 4
 
     ws.column_dimensions["A"].width = 3
@@ -236,14 +323,15 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.column_dimensions["C"].width = 12.4
     ws.column_dimensions["D"].width = 52.9
     for col in range(first, last + 1):
-        ws.column_dimensions[get_column_letter(col)].width = 55
-    ws.column_dimensions[get_column_letter(extra)].width = 60
-    ws.column_dimensions[get_column_letter(rooms_col)].width = 40
+        cells = [b.cells[i] for b in blocks for i in range(col - first, len(b.cells), width) if b.cells[i]]
+        ws.column_dimensions[get_column_letter(col)].width = max(
+            [COURSE_WIDTH] + [text_width(line, 18) for c in cells for line in wrap_name(split_name(c)[0]).split("\n")]
+            + [text_width(c.who, 13) for c in cells])
     # 色の凡例(表の下)
     put(row + 1, 2, "色の見方", size=14, border=None)
     for k, (label, color) in enumerate(legend(ctx)):
         put(row + 1, first + k, label, size=14, fill=PatternFill("solid", fgColor="FF" + color))
-    note = put(row + 2, first, "薄い色・赤字は午前のみ、薄い色・紫字は午後のみ", size=12, border=None)
+    note = put(row + 2, first, "薄い色のマスは、午前のみ(※が赤字)か午後のみ(※が紫字)", size=12, border=None)
     note.font = Font(name=FONT, size=12)
     buf = io.BytesIO()
     wb.save(buf)

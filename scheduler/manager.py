@@ -12,7 +12,7 @@ from datetime import date, datetime
 
 import json
 
-from . import llm, messages, reasons, rules, sheet_import, solver
+from . import llm, masters, messages, reasons, rules, sheet_import, solver
 from .data_access import Repo, month_range
 from .models import LABEL_PERIOD, PERIOD_LABEL, Assignment, Context, slot_id_of
 
@@ -237,7 +237,13 @@ def change_slots(repo: Repo, month: str, picks: list[tuple[date, str]]) -> dict[
     return removed
 
 
-def import_availability(repo: Repo, month: str, records: list[dict], replace: bool = True) -> tuple[int, list[str]]:
+def import_teacher_answers(repo: Repo, month: str, records: list[dict]) -> tuple[int, list[str]]:
+    """回答した講師の分だけ、対応可能日を入れ直す(ほかの講師の分は残す)。フォームの1行を取り込むときに使う。"""
+    return import_availability(repo, month, records, replace=False, per_teacher=True)
+
+
+def import_availability(repo: Repo, month: str, records: list[dict], replace: bool = True,
+                        per_teacher: bool = False) -> tuple[int, list[str]]:
     """対応可能日を取り込む。records の各行: {"name", "day", "period", "email"(任意)}。
 
     講師はメールアドレスで照合し、なければ名前で照合する(フォームの名前は自由記述で表記が揺れるため)。
@@ -258,8 +264,16 @@ def import_availability(repo: Repo, month: str, records: list[dict], replace: bo
     bad = 0
 
     respondents: set[str] = set() if replace else set(ctx.respondents)
+    cleared: set[str] = set()  # per_teacher のとき、前の答えを消した講師
 
     def find_teacher(rec) -> str | None:
+        teacher_id = _find_teacher(rec)
+        if per_teacher and teacher_id and teacher_id not in cleared:
+            cleared.add(teacher_id)
+            pairs.difference_update({p for p in pairs if p[0] == teacher_id})
+        return teacher_id
+
+    def _find_teacher(rec) -> str | None:
         email = str(rec.get("email") or "").strip().lower()
         teacher_id = by_email.get(email) if email else None
         if teacher_id is None:
@@ -371,7 +385,7 @@ def default_conflicts(courses: list[dict]) -> list[dict]:
 
 def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list],
                    priority_rows: list[list] | None = None) -> tuple[dict[str, int], list[str]]:
-    existing = {t: repo.read(t) for t in ("course", "teacher", "genre")}
+    existing = {t: repo.read(t) for t in ("course", "teacher", "genre", "room")}
     result = sheet_import.parse_shared_sheet(course_rows, room_rows, existing)
     for table, rows in result.tables.items():
         repo.replace(table, rows)
@@ -411,7 +425,10 @@ def import_masters_from_book(repo: Repo, book: dict[str, list[list]]) -> tuple[d
     room_rows = sheet_import.pick_sheet(book, sheet_import.ROOM_SHEET)
     if course_rows is None or room_rows is None:
         raise ValueError("「体験授業一覧」と「教室」のシートが見つかりません。調整共有シートを選んでください")
-    return import_masters(repo, course_rows, room_rows, sheet_import.pick_sheet(book, sheet_import.PRIORITY_SHEET))
+    masters.backup(repo, "シートを取り込む前")
+    out = import_masters(repo, course_rows, room_rows, sheet_import.pick_sheet(book, sheet_import.PRIORITY_SHEET))
+    masters.backup(repo, "シートを取り込んだとき", initial=True)
+    return out
 
 
 def import_masters_from_sheet_raw(repo: Repo) -> tuple[dict[str, int], list[str]]:
@@ -517,12 +534,10 @@ def import_assignments_csv(repo: Repo, month: str, text: str) -> tuple[int, list
 def export_csv(assignments: list[Assignment], ctx: Context) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
-    # 右端に、その日に空いている講師を並べる。先生は名前を見れば分かるので、差し替えに使う
-    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室", "その日に空いている講師"])
+    w.writerow(["日付", "時間帯", "体験授業", "講師", "教室"])
     for a in assignments:
         slot = ctx.slots.get(a.slot_id)
         if slot:
-            others = "、".join(solver.free_teachers(slot.day, assignments, ctx))
             w.writerow([slot.day.isoformat(), PERIOD_LABEL[slot.period], ctx.course_name(a.course_id),
-                        ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id), others])
+                        ctx.teacher_name(a.teacher_id), ctx.room_name(a.room_id)])
     return "﻿" + buf.getvalue()

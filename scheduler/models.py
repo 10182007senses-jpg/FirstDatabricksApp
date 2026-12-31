@@ -128,12 +128,15 @@ class Settings:
     # 授業の数が多い系統(クリエイター)が偏らないよう、その日に優先する系統でなければ1日に入れる数の上限。0 = 上限なし
     creator_day_max: int = 5
 
+    # 教室のソフトの確認をお願いする月(カンマ区切り。空なら出さない)。入れ替えのある3月と8月
+    check_months: str = "3,8"
+
     # 依頼メールのひな形(空なら messages.py の標準の文面)。{月} {先生名} {差出人} {日程} を差し込む
     mail_subject: str = ""
     mail_body: str = ""
 
     INT_FIELDS = ("stale_days", "reserve_rooms", "creator_day_max")
-    STR_FIELDS = ("mail_subject", "mail_body")
+    STR_FIELDS = ("mail_subject", "mail_body", "check_months")
 
 
 @dataclass
@@ -150,6 +153,7 @@ class Context:
     course_software: dict[str, set[str]] = field(default_factory=dict)
     rooms: dict[str, str] = field(default_factory=dict)  # id -> 名前(使える教室だけ)
     dedicated_rooms: set[str] = field(default_factory=set)  # 優先・予備に書かれた授業だけに使う教室
+    unused_rooms: dict[str, str] = field(default_factory=dict)  # いつも使わない教室(ID -> 名前)。rooms には入れない
     course_rooms: dict[str, dict[str, str]] = field(default_factory=dict)  # 授業 -> {教室: main/backup}
     course_room_order: dict[tuple[str, str], int] = field(default_factory=dict)  # (授業, 教室) -> 書かれた順
     room_alternatives: list[RoomAlternative] = field(default_factory=list)
@@ -203,7 +207,7 @@ class Context:
         return c.name if c else f"(不明:{course_id})"
 
     def room_name(self, room_id: str) -> str:
-        return self.rooms.get(room_id, f"(不明:{room_id})")
+        return self.rooms.get(room_id) or self.unused_rooms.get(room_id) or f"(不明:{room_id})"
 
     def genre_name(self, genre_id: str) -> str:
         g = self.genres.get(genre_id)

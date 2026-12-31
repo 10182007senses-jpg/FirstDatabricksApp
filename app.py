@@ -18,14 +18,17 @@ from datetime import date
 
 import dash
 import dash_mantine_components as dmc
-from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
+from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import llm, manager, messages, models, quickref, rules, sample_data, sheet_import, solver
+from scheduler import llm, manager, masters, messages, models, quickref, rules, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
 from scheduler.solver import new_id
+import ui_chat
+import ui_masters
 from theme import ACCENT, BORDER, MUTED, TABLE_STYLE, THEME
+from ui_icons import info_tip
 
 # Dash 2 系で Mantine(React 18 が必要)を使うための設定
 dash._dash_renderer._set_react_version("18.2.0")
@@ -66,6 +69,17 @@ def default_month() -> tuple[int, int]:
     today = date.today()
     m = today.month + 2
     return today.year + (m - 1) // 12, (m - 1) % 12 + 1
+
+
+def start_month() -> tuple[int, int]:
+    """画面を開いたときの対象月。エージェントの対象月(agent_month)が設定されていればその月、なければ2か月先。"""
+    try:
+        agent_month = repo.agent_settings().get("agent_month", "")
+        if agent_month:
+            return int(agent_month[:4]), int(agent_month[5:7])
+    except Exception:  # 設定が読めなくても画面は開く
+        pass
+    return default_month()
 
 
 def month_key(year, month) -> str:
@@ -121,11 +135,11 @@ def section(title, *children, hint=None, step=None, right=None):
     """白いカード1枚=作業のひとまとまり。見出し・説明・中身の順に並べる。"""
     head = [dmc.Group([
         dmc.Group([dmc.Badge(step, variant="outline", color="gray", radius="sm") if step else None,
-                   dmc.Title(title, order=2, size="h4", fw=600)], gap="xs"),
+                   dmc.Title(title, order=2, size="h4", fw=600),
+                   info_tip(hint) if hint else None], gap="xs", align="center"),
         right,
     ], justify="space-between", align="center")]
-    if hint:
-        head.append(dmc.Text(hint, size="sm", c="dimmed", mt=4))
+    # 説明文は本文に出さず ⓘ に入れる(画面の文字を減らす)
     return dmc.Paper(head + [html.Div(list(children), style={"marginTop": 16})],
                      withBorder=True, radius="md", p="lg", mb="md")
 
@@ -153,14 +167,6 @@ def upload_button(component_id, label, accept=".csv"):
                       id=component_id, accept=accept, style={"display": "inline-block"})
 
 
-def stat(label, n, warn=False):
-    color = "orange" if warn and n else "dark"
-    return dmc.Paper([
-        dmc.Text(label, size="xs", c="dimmed"),
-        dmc.Text(str(n), fw=600, size="xl", c=color),
-    ], withBorder=True, radius="md", px="md", py="sm", style={"minWidth": 150})
-
-
 # ================================================================ 全体のレイアウト
 
 STEPS = [("prep", "① 準備"), ("plan", "② 割り当て案"), ("msg", "③ 連絡文"), ("master", "マスター"),
@@ -169,7 +175,7 @@ STEPS = [("prep", "① 準備"), ("plan", "② 割り当て案"), ("msg", "③ �
 
 def layout():
     ensure_schema()
-    y, m = default_month()
+    y, m = start_month()
     years = [{"label": f"{v}年", "value": str(v)} for v in range(y - 2, y + 2)]
     months = [{"label": f"{v}月", "value": str(v)} for v in range(1, 13)]
     header = dmc.Group([
@@ -187,8 +193,11 @@ def layout():
             html.Div(id="status"),
             html.Div(id="dirty-badge"),
         ], gap="sm", wrap="nowrap"),
-        dmc.Tooltip(dmc.Text(f"保存先:{repo.db.label}", size="xs", c="dimmed", truncate="end", maw=260),
-                    label=f"保存先:{repo.db.label} / 文章生成AI:{'利用可' if llm_client.available else '未設定(定型文で動作)'}"),
+        dmc.Group([
+            dmc.Tooltip(dmc.Text(f"保存先:{repo.db.label}", size="xs", c="dimmed", truncate="end", maw=260),
+                        label=f"保存先:{repo.db.label} / 文章生成AI:{'利用可' if llm_client.available else '未設定(定型文で動作)'}"),
+            ui_chat.toggle_button(),
+        ], gap="sm", wrap="nowrap"),
     ], justify="space-between", h="100%", px="xl", wrap="nowrap")
     return dmc.MantineProvider(theme=THEME, children=dmc.AppShell([
         dmc.AppShellHeader(header, style={"borderBottom": f"1px solid {BORDER}"}),
@@ -200,6 +209,7 @@ def layout():
             html.Div(id="unload-guard", style={"display": "none"}),
             dcc.Download(id="download"),
             qr_modal(),
+            *ui_masters.modals(),
             dmc.Modal(id="leave-modal", title="保存していない変更があります", centered=True, radius="md", children=[
                 dmc.Text("このまま移ると、直した内容は消えます。先に保存ボタンを押してください。", size="sm"),
                 dmc.Group([
@@ -226,10 +236,13 @@ def layout():
                 parent_style={"minHeight": 200},
             ),
         ], size="xl", py="lg")),
-    ], header={"height": 60}, padding=0))
+        ui_chat.aside(ui_chat.poll_minutes(repo)),
+    ], id="appshell", header={"height": 60}, aside=ui_chat.ASIDE_OPEN, padding=0))
 
 
 app.layout = layout
+ui_chat.register(app, repo, month_key, llm_client)
+ui_masters.register(app, repo, done)
 
 
 @app.callback(
@@ -247,7 +260,7 @@ def render(tab, year, month, _):
         return alert(f"データを読み込めませんでした:{exc}", "danger"), "", None, False
     color = {"preparing": "gray", "draft": "orange", "confirmed": "teal", "contacted": "blue"}
     badge = dmc.Badge(STATUS_LABEL[bundle.status], color=color[bundle.status], variant="light", radius="sm")
-    return body, badge, progress_bar(bundle), False
+    return body, badge, [software_alert(bundle), progress_bar(bundle)], False
 
 
 # ================================================================ 進み具合と、案を作る前の確認
@@ -264,7 +277,7 @@ def readiness(bundle) -> list[dict]:
     offered = {t for (t, s) in c.availability if s in c.slots}
     return [
         {"label": "講師・体験授業・教室のマスター", "ok": bool(active and c.courses and c.rooms), "must": True,
-         "todo": "「マスター」で調整共有シートを取り込む", "tab": "master"},
+         "todo": "「マスター」で授業・講師・教室を足す", "tab": "master"},
         {"label": f"開催枠({len(c.slots)}枠)", "ok": bool(c.slots), "must": True,
          "todo": "「① 準備」で開催日の午前・午後を選んで保存する", "tab": "prep"},
         {"label": f"講師の対応可能日({len(offered)}人・{len(c.availability)}件)", "ok": bool(c.availability),
@@ -293,15 +306,28 @@ def next_action(bundle) -> tuple[int, str]:
     return 2, "「② 割り当て案」で内容を確認し、「この内容で確定する」を押す"
 
 
+def software_alert(bundle):
+    """3月と8月(設定で変えられる)に、教室のソフトの確認をお願いする。全部の教室が済むと消える。"""
+    c, today = bundle.ctx, masters.today_jst()
+    rooms = masters.rooms_to_check(c, today)
+    if not rooms:
+        return None
+    return dmc.Alert([
+        dmc.Text(f"残り{len(rooms)}室:" + "、".join(c.room_name(r) for r in rooms), size="sm"),
+        dmc.Text("「マスター」の「教室」で教室を開き、「入っているソフトを今日確認した」を付けて保存してください。",
+                 size="xs", c="dimmed", mt=2),
+    ], title=f"{today.month}月は、教室のソフトを確認する月です", color="orange", variant="light", radius="md", mb="md")
+
+
 def progress_bar(bundle):
     step, todo = next_action(bundle)
     stepper = dmc.Stepper(
-        [dmc.StepperStep(label=name, description=desc) for name, desc in FLOW],
+        [dmc.StepperStep(label=name) for name, _desc in FLOW],
         active=step, size="sm", iconSize=28, color="accent", allowNextStepsSelect=False,
     )
     return dmc.Paper([
         stepper,
-        dmc.Group([dmc.Badge("次にやること", variant="light", radius="sm"), dmc.Text(todo, size="sm")],
+        dmc.Group([dmc.Badge("次", variant="filled", radius="sm"), dmc.Text(todo, size="sm", fw=500)],
                   gap="sm", mt="md"),
     ], withBorder=True, radius="md", p="md", mb="md")
 
@@ -316,11 +342,11 @@ def readiness_card(bundle):
         rows.append(dmc.Group([
             dmc.ThemeIcon(icon, color=color, variant="light", radius="xl", size="sm"),
             dmc.Text(r["label"], size="sm", fw=500, w=260),
-            dmc.Text("" if r["ok"] else r["todo"] + ("" if r["must"] else "(なくても案は作れます)"),
-                     size="sm", c="dimmed", style={"flex": 1}),
+            dmc.Text("" if r["ok"] else r["todo"], size="sm", c="dimmed", style={"flex": 1}),
+            None if r["ok"] or r["must"] else dmc.Badge("任意", variant="outline", color="gray", radius="sm", size="sm"),
         ], gap="sm", wrap="nowrap"))
     return section("案を作る前の確認", dmc.Stack(rows, gap=8),
-                   hint="オレンジの項目がそろうと「割り当て案を作る」を押せます。")
+                   hint="「!」の項目がそろうと「割り当て案を作る」を押せます。「任意」はなくても作れます。")
 
 
 # ================================================================ 保存していない変更
@@ -341,10 +367,7 @@ for _input in [
     Input({"type": "av", "t": ALL, "s": ALL}, "checked"),
     # 表は、先生が編集・行の削除をしたときだけ変わる data_timestamp を見る
     Input("blocks-table", "data_timestamp"),
-    Input({"type": "master", "name": ALL}, "data_timestamp"),
     Input({"type": "setting", "key": ALL}, "value"),
-    # マスターの「行を追加」(使えない教室・割り当て表の行の追加は、それぞれのコールバックで変更ありにしている)
-    Input({"type": "master-add", "name": ALL}, "n_clicks"),
 ]:
     app.callback(Output("dirty", "data", allow_duplicate=True), _input, prevent_initial_call=True)(_mark_dirty)
 
@@ -401,7 +424,7 @@ def clear_notice(*_):
 def prep_tab(bundle):
     c = bundle.ctx
     if not c.teachers or not c.rooms or not c.courses:
-        return alert("先に「マスター」で調整共有シート(体験授業一覧・教室)を取り込んでください。"
+        return alert("先に「マスター」で授業・講師・教室を足してください。"
                      "動きを試すだけなら、マスターの「デモデータを入れる」が使えます。", "info")
     return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle)])
 
@@ -626,12 +649,23 @@ def block_card(bundle):
             "day": {"clearable": False, "options": [{"label": f"{d.month}/{d.day}({WEEKDAYS[d.weekday()]})", "value": d.isoformat()}
                                 for d in days]},
             "period": {"clearable": False, "options": [{"label": v, "value": v} for v in ("午前", "午後", "終日")]},
-            "room_id": {"clearable": False, "options": [{"label": n, "value": r} for r, n in sorted(c.rooms.items(), key=lambda x: x[1])]},
+            "room_id": {"clearable": False, "options": [{"label": n, "value": r} for r, n in sorted(
+                [*c.rooms.items(), *((r, f"{n}(いつも使わない)") for r, n in c.unused_rooms.items())], key=lambda x: x[1])]},
         },
         **TABLE_STYLE,
     )
+    off = sorted(c.unused_rooms, key=c.room_name)
+    always = dmc.MultiSelect(
+        id="rooms-off", value=off, searchable=True, clearable=True, size="sm", maw=560, mb="md",
+        placeholder=None if off else "教室を選ぶ", nothingFoundMessage="教室がありません",
+        data=[{"label": n, "value": r} for r, n in sorted({**c.rooms, **c.unused_rooms}.items(), key=lambda x: x[1])],
+        label=dmc.Group([dmc.Text("いつも使わない教室", size="sm", fw=500),
+                         info_tip("ここで選んだ教室は、どの月の割り当てにも使いません。外すとまた使います。")], gap=4))
     return section(
-        "使えない教室・日時",
+        "使えない教室",
+        dcc.Store(id="rooms-off-saved", data=off),
+        always,
+        dmc.Text("この月だけ使えない日", size="sm", fw=500, mb=4),
         table,
         dmc.Group([button("行を追加", "blocks-add"), button("使えない教室を保存", "blocks-save", primary=True)],
                   gap="xs", mt="sm"),
@@ -649,11 +683,32 @@ def add_block_row(n, data):
     return (data or []) + [{"day": None, "period": "終日", "room_id": None, "reason": ""}], True
 
 
-@app.callback(*NOTICE, Input("blocks-save", "n_clicks"), State("blocks-table", "data"), *MONTH_STATE,
-              prevent_initial_call=True)
+@app.callback(Output("dirty", "data", allow_duplicate=True), Input("rooms-off", "value"),
+              State("rooms-off-saved", "data"), prevent_initial_call=True)
+def mark_rooms_off_dirty(value, saved):
+    """画面を作り直したときにも呼ばれるので、保存してある内容と違うときだけ「変更あり」にする。"""
+    if set(value or []) == set(saved or []):
+        raise PreventUpdate
+    return True
+
+
+def save_rooms_off(off: set[str]) -> None:
+    """いつも使わない教室を、教室マスターの「使う」に書く。"""
+    rows = repo.read("room")
+    if rows and all(r["room_id"] in off for r in rows):
+        raise ValueError("すべての教室を「いつも使わない」にはできません。使う教室を1つは残してください")
+    new = [{**r, "usable": r["room_id"] not in off} for r in rows]
+    if any((a["usable"] is not False) != b["usable"] for a, b in zip(rows, new)):
+        masters.backup(repo, "いつも使わない教室を変える前")
+        repo.replace("room", new)
+
+
+@app.callback(*NOTICE, Input("blocks-save", "n_clicks"), State("blocks-table", "data"), State("rooms-off", "value"),
+              *MONTH_STATE, prevent_initial_call=True)
 @action
-def save_blocks(_, data, year, month):
+def save_blocks(_, data, off, year, month):
     mk = month_key(year, month)
+    save_rooms_off(set(off or []))
     slots = repo.load(mk).ctx.slots
     blocks, skipped = {}, 0
     for row in data or []:
@@ -668,21 +723,18 @@ def save_blocks(_, data, year, month):
                 blocks[(row["room_id"], sid)] = (row.get("reason") or "").strip()
     repo.save_room_blocks(mk, blocks)
     notes = [f"日付か教室が空の行を{skipped}件読み飛ばしました"] if skipped else None
-    return done(f"使えない教室を{len(blocks)}枠分保存しました。", notes=notes)
+    return done(f"保存しました。いつも使わない教室:{len(off or [])}室、この月だけ使えない日:{len(blocks)}枠分", notes=notes)
 
 
 # ================================================================ ② 割り当て案
 
-FINDING_STYLE = {"must": ("orange", "filled"), "should": ("yellow", "light"), "warning": ("gray", "light")}
-
-
-def findings_block(title, findings, kind):
+def violations_block(findings):
+    """必ず守るルールの違反。あるときだけ出す(違反があると確定できないので、その理由を見せる)。"""
     if not findings:
         return None
-    color, variant = FINDING_STYLE[kind]
     return dmc.Paper([
-        dmc.Text(title, fw=600, size="sm", mb="xs"),
-        dmc.Stack([dmc.Group([dmc.Badge(f.rule, color=color, variant=variant, radius="sm", w=56),
+        dmc.Text("必ず守るルールの違反 — 直すまで確定できません", fw=600, size="sm", mb="xs"),
+        dmc.Stack([dmc.Group([dmc.Badge(f.rule, color="orange", variant="filled", radius="sm", w=56),
                               dmc.Text(f.message, size="sm", style={"flex": 1})], gap="sm", wrap="nowrap",
                              align="flex-start")
                    for f in findings], gap=6),
@@ -699,15 +751,14 @@ def plan_tab(bundle):
             return check
     else:
         check = None
-    rv = manager.review(bundle.assignments, c)
-    flagged = {aid for f in rv.must for aid in f.assignment_ids}
+    must = rules.check_must(bundle.assignments, c)
 
     buttons = dmc.Group([
         button("割り当て案を作り直す" if bundle.assignments else "割り当て案を作る", "plan-create", primary=True,
                disabled=locked),
         button("確定を解除", "plan-unconfirm") if locked
         else dmc.Button("この内容で確定する", id="plan-confirm", color="teal", size="sm", radius="md",
-                        disabled=bool(rv.must) or not bundle.assignments),
+                        disabled=bool(must) or not bundle.assignments),
         button("CSVで保存", "plan-export", disabled=not bundle.assignments),
         button("早見表(Excel)で保存", "plan-quickref", disabled=not bundle.assignments),
     ], gap="xs", mb="md")
@@ -726,25 +777,13 @@ def plan_tab(bundle):
         edit_row,
     ])
 
-    if not bundle.assignments:  # 案がないうちは、件数や未充足の一覧は出さない
+    if not bundle.assignments:  # 案がないうちは、表は出さない
         return html.Div([check, buttons])
     return html.Div([
         check,
         buttons,
-        dmc.Group([
-            stat("割り当て", len(bundle.assignments)),
-            stat("必ず守るルールの違反", len(rv.must), warn=True),
-            stat("なるべく守るルールの未充足", len(rv.should), warn=True),
-            stat("確認してほしいこと", len(rv.warnings), warn=True),
-            stat("先生の手修正(累計)", repo.count_changes(bundle.month)),
-        ], gap="sm", mb="md"),
         alert("確定済みです。直す場合は「確定を解除」を押してください。", "success") if locked else None,
-        findings_block("必ず守るルール(Must)の違反 — 解消するまで確定できません", rv.must, "must"),
-        findings_block("なるべく守るルール(Should)で満たせていないもの", rv.should, "should"),
-        findings_block("確認してほしいこと", rv.warnings, "warning"),
-        dmc.Paper([dmc.Text("組めなかった理由", fw=600, size="sm", mb="xs"),
-                   dmc.List([dmc.ListItem(dmc.Text(n, size="sm")) for n in rv.unplaced], size="sm")],
-                  withBorder=True, radius="md", p="md", mb="sm") if rv.unplaced and bundle.assignments else None,
+        None if locked else violations_block(must),
         section("割り当て表(早見表)", views,
                 hint="出力する早見表と同じ形です。授業のマスを押すと、授業・講師・教室・時間帯を直したり消したりできます。"
                      "空いているマスや右の講師名を押すと、その日に授業を足せます。"
@@ -781,10 +820,13 @@ def quickref_grid(rows: list[dict], c, locked: bool):
             body = html.Div("＋" if not locked else "", id=ident, n_clicks=0,
                             style={"minHeight": 52, "color": "#bbb", "lineHeight": "52px", **clickable})
             return html.Td(body, rowSpan=2, style={**QR_CELL, "minWidth": 150})
-        half = quickref.half_period(cell)
+        title, note = quickref.split_name(cell)
         body = html.Div([
-            html.Div(cell.name, style={"paddingBottom": 4, "borderBottom": "1px solid #999",
-                                       "color": "#" + quickref.HALF_TEXT_COLOR[half] if half else None}),
+            # 授業名は1行にする(列のほうを広げる)。長すぎる名前だけ、切りのいい所(wrap_name)で折り返す。
+            # 色は「※午前のみ」「※午後のみ」だけに付ける
+            html.Div([html.Div(quickref.wrap_name(title), style={"whiteSpace": "pre"}), html.Div(note, style={
+                "color": "#" + quickref.HALF_TEXT_COLOR[quickref.half_period(cell)]}) if note else None],
+                style={"paddingBottom": 4, "borderBottom": "1px solid #999"}),
             html.Div(cell.who, style={"paddingTop": 4, "fontSize": 11, "color": "#" + quickref.TEACHER_COLOR}),
         ], id=ident, n_clicks=0, style=clickable)
         bad = cell.ids & flagged
@@ -827,7 +869,7 @@ def quickref_grid(rows: list[dict], c, locked: bool):
     legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
         dmc.Badge(label, radius="sm", variant="outline", color="gray", style={"background": "#" + color, "color": "#333"})
         for label, color in quickref.legend(c)] + [
-        dmc.Text("薄い色・赤字は午前のみ、薄い色・紫字は午後のみ", size="xs", c="dimmed")], gap=6, mt="xs")
+        info_tip("薄い色のマスは、午前のみ(※が赤字)か午後のみ(※が紫字)")], gap=6, mt="xs")
     outside = [r for r in rows if r["slot_id"] not in c.slots]
     stale = alert("開催枠から外れた割り当てがあります(早見表には出ません):" + "、".join(
         f"(開催枠なし){r['slot_id'][5:7].lstrip('0')}/{r['slot_id'][8:10].lstrip('0')} "
@@ -859,7 +901,6 @@ def qr_modal():
                 dmc.Button("やめる", id="qr-cancel", variant="default", size="sm"),
                 dmc.Button("反映する", id="qr-apply", size="sm"),
             ], justify="flex-end", gap="xs", mt="sm"),
-            dmc.Text("反映したあと「修正を保存して再チェック」を押すと保存されます。", size="xs", c="dimmed"),
         ], gap="xs"),
     ])
 
@@ -1080,6 +1121,7 @@ def msg_tab(bundle):
                 dmc.Text(f"{to} 宛て", fw=500, size="sm"),
                 dmc.Badge(messages.KIND_LABEL.get(m.kind, m.kind), variant="light", color="gray", radius="sm"),
                 dmc.Badge("送信済み", variant="light", color="green", radius="sm") if m.status == "sent" else None,
+                dmc.Badge("見本(未確定)", variant="light", color="orange", radius="sm") if m.status == "preview" else None,
             ], gap="sm")),
             dmc.AccordionPanel([
                 dmc.Group([dmc.Text("件名", size="xs", c="dimmed"), dmc.Text(m.subject, id=f"msg-subject-{i}", size="sm"),
@@ -1095,8 +1137,9 @@ def msg_tab(bundle):
         ], value=str(i)))
     return html.Div([
         controls, check,
-        dmc.Text("右上のアイコンで本文をコピーし、ふだんのメールに貼り付けて送ってください。送信は先生が行います。",
-                 size="sm", c="dimmed", mb="xs"),
+        dmc.Group([dmc.Text("本文をコピーして、ふだんのメールで送る", size="sm", c="dimmed"),
+                   info_tip("右上のアイコンで本文をコピーし、ふだんのメールに貼り付けて送ってください。送信は先生が行います。")],
+                  gap=4, mb="xs"),
         dmc.Accordion(items, multiple=True, variant="separated", radius="md"),
     ])
 
@@ -1120,211 +1163,18 @@ def mark_sent(_, year, month):
 
 # ================================================================ マスター
 
-# マスターの多くは調整共有シートから取り込みます(先生はスプレッドシートを直す)。
-# シートに列がない「系統」「代わりの系統」「代わりの教室(R11)」と、体験授業の系統だけをこの画面で直します。
-# (テーブル, タブ名, 説明, [(列, 見出し, 種類, この画面で直せるか)])  種類: text / bool / date / int / ref:参照先 / priority
-MASTERS = [
-    ("course", "体験授業", "体験授業一覧から取り込んだ授業。この画面でも直せます(調整共有シートを取り込み直すと、シートの内容で上書きされます)。",
-     [("name", "体験授業名", "text", True), ("genre_id", "系統", "ref:genre", True),
-      ("capacity", "定員目安", "int", True), ("note", "備考・準備事項", "text", True)]),
-    ("course_priority", "授業の優先度", "系統ごとの授業の順位(1 がいちばん優先)。調整共有シート「優先度」から取り込みます。"
-     "1つの授業が複数の系統に載ることがあります。表にない授業は、どれも同じ順位で各系統の最後になります。",
-     [("genre_id", "系統", "ref:genre", True), ("course_id", "体験授業", "ref:course", True),
-      ("rank", "順位", "int", True)]),
-    ("key_course", "重点授業", "優先度の表の黄色いマスの授業。2週続けて空けないように、前に開いてから1週間たつと先に入れます"
-     "(ルール一覧 No.5)。入れられないときは「代わりの授業」を入れます(例:デジタルイラスト → キャラクターデザイン)。",
-     [("course_id", "重点授業", "ref:course", True), ("substitute_course_id", "代わりの授業", "optref:course", True)]),
-    ("course_conflict", "同時に入れない授業", "同じ時間(同じ枠)に入れない授業の組(例:デジタルアニメとデジタルイラスト)。"
-     "案を作るときに避け、保存のときにも確かめます。",
-     [("course_id", "体験授業", "ref:course", True), ("other_course_id", "同時に入れない授業", "ref:course", True)]),
-    ("teacher_priority", "講師の優先順位", "同じ授業なら上の行の講師ほど優先(1 がいちばん)。体験授業一覧の行の順から取り込みます。",
-     [("course_id", "体験授業", "ref:course", True), ("teacher_id", "講師", "ref:teacher", True),
-      ("rank", "優先順位", "int", True)]),
-    ("teacher", "講師", "体験授業一覧の講師名から取り込みます。メールアドレスはフォーム回答の照合で覚えます。",
-     [("name", "名前", "text", True), ("active", "在籍中", "bool", True), ("email", "メールアドレス", "text", True)]),
-    ("teacher_course", "講師×授業", "どの講師がどの体験授業を担当できるか(1つの授業を複数の講師が担当します)。",
-     [("teacher_id", "講師", "ref:teacher", True), ("course_id", "体験授業", "ref:course", True)]),
-    ("course_room", "授業×教室", "体験授業一覧の「優先して入れる教室」「予備教室」。優先→予備の順、同じ区分なら順番の小さい教室から使います。",
-     [("course_id", "体験授業", "ref:course", True), ("room_id", "教室", "ref:room", True),
-      ("priority", "区分", "priority", True), ("sort_order", "順番", "int", True)]),
-    ("room", "教室", "教室シートから取り込みます。「使う」が「いいえ」の教室は割り当てに使いません(いつも使えない教室)。"
-     "「書かれた授業だけ」が「はい」の教室は、体験授業一覧で優先・予備に書いた授業だけに使います(lab1・502・503 など)。"
-     "第一校舎の使える教室が埋まるまで授業を入れます。",
-     [("name", "教室名", "text", True), ("usable", "使う", "bool", True),
-      ("only_listed", "書かれた授業だけ", "bool", True)]),
-    ("room_alternative", "代わりの教室", "工事中などに、元の教室の授業を入れてよい教室と期限(R11。ルール一覧 No.4)。"
-     "ここに書いた教室(第三校舎など)は、代わりとしてだけ使います。日付は 2027-02-28 の形で入れます。",
-     [("room_id", "元の教室", "ref:room", True), ("alt_room_id", "代わりの教室", "ref:room", True),
-      ("valid_until", "期限", "date", True), ("note", "メモ", "text", True)]),
-    ("course_software", "授業×ソフト", "授業に必要なソフト。ここにあるソフトが入った教室にだけ割り当てます(R2)。",
-     [("course_id", "体験授業", "ref:course", True), ("software_id", "ソフト", "ref:software", True)]),
-    ("room_software", "教室×ソフト", "教室シートの「必要な教室環境/ソフト」。確認日が古いと警告が出ます(R10)。",
-     [("room_id", "教室", "ref:room", True), ("software_id", "ソフト", "ref:software", True),
-      ("valid_from", "使える開始日", "date", True), ("valid_to", "使える終了日", "date", True),
-      ("confirmed_on", "確認日", "date", True)]),
-    ("software", "ソフト", "教室シートに出てくるソフト。", [("name", "ソフト名", "text", True)]),
-    ("genre", "系統", "体験授業一覧の「分野」。", [("name", "系統名", "text", True)]),
-]
-MASTER_SPEC = {name: cols for name, _, _, cols in MASTERS}
-ID_COLUMN = {"teacher": "teacher_id", "course": "course_id", "genre": "genre_id",
-             "room": "room_id", "software": "software_id"}
-YES_NO = [{"label": "はい", "value": "はい"}, {"label": "いいえ", "value": "いいえ"}]
-
-
 def master_tab(bundle):
-    names = {t: {r[ID_COLUMN[t]]: r["name"] for r in repo.read(t)} for t in ID_COLUMN}
-    tabs, panels = [], []
-    for table, label, hint, cols in MASTERS:
-        rows = repo.read(table)
-        editable = any(e for *_, e in cols)
-        data, columns, dropdown = [], [], {}
-        for field, title, kind, can_edit in cols:
-            col = {"name": title, "id": field, "editable": can_edit}
-            if kind == "bool" and can_edit:
-                col["presentation"] = "dropdown"
-                dropdown[field] = {"clearable": False, "options": YES_NO}
-            elif (kind.startswith("ref:") or kind.startswith("optref:")) and can_edit:
-                col["presentation"] = "dropdown"
-                dropdown[field] = {"clearable": kind.startswith("optref:"),
-                                   "options": [{"label": n, "value": i} for i, n in
-                                               sorted(names[kind.split(":")[1]].items(), key=lambda x: x[1])]}
-            elif kind == "priority" and can_edit:
-                col["presentation"] = "dropdown"
-                dropdown[field] = {"clearable": False, "options": [{"label": v, "value": v}
-                                                                   for v in PRIORITY_LABEL.values()]}
-            columns.append(col)
-        for r in rows:
-            row = dict(r)
-            for field, _, kind, can_edit in cols:
-                value = r.get(field)
-                if kind == "bool":
-                    row[field] = "いいえ" if value is False else "はい"
-                elif kind == "date":
-                    row[field] = value.isoformat() if value else ""
-                elif kind == "priority":
-                    row[field] = PRIORITY_LABEL.get(value, value)
-                elif kind.startswith("ref:") and not can_edit:
-                    row[field] = names[kind[4:]].get(value, value)
-            data.append(row)
-        first_field, _, first_kind, _ = cols[0]
-        data.sort(key=lambda r: str(names.get(first_kind[4:], {}).get(r[first_field], r[first_field]) or ""))
-        tabs.append(dmc.TabsTab(f"{label}({len(data)})", value=table,
-                                rightSection=None if not editable else dmc.Badge("編集", size="xs", variant="light")))
-        panels.append(dmc.TabsPanel(html.Div([
-            dmc.Text(hint, size="sm", c="dimmed", my="sm"),
-            dash_table.DataTable(id={"type": "master", "name": table}, data=data, columns=columns,
-                                 dropdown=dropdown, editable=editable,
-                                 row_deletable=editable,
-                                 page_size=50, **TABLE_STYLE),
-            dmc.Group([
-                button("行を追加", {"type": "master-add", "name": table}),
-                button(f"「{label}」を保存", {"type": "master-save", "name": table}, primary=True),
-            ], gap="xs", mt="sm") if editable else None,
-        ]), value=table))
+    c = bundle.ctx
+    empty = not (c.courses or c.teachers or c.rooms or c.unused_rooms)
     demo = dcc.ConfirmDialogProvider(
         dmc.Button("デモデータを入れる", variant="subtle", color="gray", size="sm"), id="demo-seed",
-        message="マスターをすべて架空のデモデータに置き換え、表示中の月に開催枠と対応可能日を入れます。よろしいですか?")
+        message="架空のデモデータを入れ、表示中の月に開催枠と対応可能日を入れます。よろしいですか?")
     return html.Div([
-        section(
-            "調整共有シートから取り込む",
-            dmc.Group([
-                upload_button("master-upload", "調整共有シートの Excel を選ぶ", accept=".xlsx"),
-                # 過去の早見表の取り込みは今は使わないので隠す(仕組みは残す。戻すときは display を外す)
-                html.Div(upload_button("history-upload", "過去の早見表の Excel を選ぶ", accept=".xlsx"),
-                         style={"display": "none"}),
-                demo,
-            ], gap="xs"),
-            hint="「体験授業一覧」(授業・講師・必要なソフト・優先教室・予備教室・定員)と「教室」(教室ごとのソフト)を読み込みます。"
-                 "取り込んだあとは、下の表でこの画面の中だけで直せます(取り込み直すと、シートの内容で上書きされます。重点授業の代わりの授業は残ります)。"
-                 "「優先度」シート(系統ごとの授業の順位)と、体験授業一覧の講師の行の順(優先する講師が上)も一緒に読み、"
-                 "案はこの順に組みます。",
-        ),
-        # 保存して画面を読み直しても、開いていたタブに戻る
-        dmc.Tabs([dmc.TabsList(tabs)] + panels, id="master-tabs", value="course", persistence=True,
-                 persistence_type="session"),
+        dmc.Group([demo if empty else None, ui_masters.restore_button()], justify="flex-end"),
+        # 過去の早見表の取り込みは今は使わないので隠す(仕組みは残す。戻すときは display を外す)
+        html.Div(upload_button("history-upload", "過去の早見表の Excel を選ぶ", accept=".xlsx"), style={"display": "none"}),
+        ui_masters.tabs(repo, bundle),
     ])
-
-
-@app.callback(Output({"type": "master", "name": MATCH}, "data"),
-              Input({"type": "master-add", "name": MATCH}, "n_clicks"),
-              State({"type": "master", "name": MATCH}, "data"), State({"type": "master", "name": MATCH}, "id"),
-              prevent_initial_call=True)
-def add_master_row(n, data, table_id):
-    if not n:
-        raise PreventUpdate
-    blank = {field: ("はい" if kind == "bool" else None if "ref:" in kind else "")
-             for field, _, kind, _ in MASTER_SPEC[table_id["name"]]}
-    return (data or []) + [blank]
-
-
-def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
-    """画面で直した表を、テーブルの行に戻す。"""
-    spec = MASTER_SPEC[table]
-    id_col = ID_COLUMN.get(table)
-    rows, seen = [], set()
-    for n, raw in enumerate(data or [], start=1):
-        row = {}
-        for field, title, kind, _ in spec:
-            value = raw.get(field)
-            if kind == "bool":
-                row[field] = value != "いいえ"
-            elif kind == "date":
-                text = str(value or "").strip().replace("/", "-")
-                try:
-                    row[field] = date.fromisoformat(text) if text else None
-                except ValueError:
-                    raise ValueError(f"{n}行目の「{title}」は 2027-02-28 の形で入れてください(入力:{value})")
-            elif kind == "priority":
-                back = {v: k for k, v in PRIORITY_LABEL.items()}
-                row[field] = back.get(value, value) if value else None
-            elif kind == "int":
-                text = str(value if value is not None else "").strip()
-                try:
-                    row[field] = int(float(text)) if text else None
-                except ValueError:
-                    raise ValueError(f"{n}行目の「{title}」は数字で入れてください(入力:{value})")
-            else:
-                row[field] = str(value).strip() if value not in (None, "") else None
-        required = [f for f, _, k, _ in spec if k.startswith("ref:") or k == "priority" or (k == "text" and f == "name")]
-        if any(row[f] is None for f in required):
-            if all(row[f] is None for f in required):
-                continue  # 空行は捨てる
-            raise ValueError(f"{n}行目に空欄があります。埋めるか、行を削除してください")
-        key = row["name"] if id_col else tuple(row[f] for f in required)
-        if key in seen:
-            raise ValueError(f"{n}行目が他の行と重複しています")
-        seen.add(key)
-        if id_col:
-            row[id_col] = raw.get(id_col) or f"{table[0]}_{new_id()}"
-        rows.append(row)
-    return rows
-
-
-@app.callback(*NOTICE, Input({"type": "master-save", "name": ALL}, "n_clicks"),
-              State({"type": "master", "name": ALL}, "data"), State({"type": "master", "name": ALL}, "id"),
-              prevent_initial_call=True)
-@action
-def save_master(_, all_data, ids):
-    table = ctx.triggered_id["name"]
-    data = next(d for d, i in zip(all_data, ids) if i["name"] == table)
-    rows = parse_master_rows(table, data)
-    repo.replace(table, rows)
-    label = next(lbl for name, lbl, _, _ in MASTERS if name == table)
-    return done(f"「{label}」を{len(rows)}件保存しました。")
-
-
-def imported(counts, notes):
-    text = "取り込みました:" + "、".join(
-        f"{lbl}{counts[t]}件" for t, lbl in (("course", "体験授業"), ("teacher", "講師"), ("room", "教室"),
-                                            ("course_room", "授業×教室"), ("course_priority", "授業の優先度"))
-        if t in counts)
-    return done(text, "warning" if notes else "success", notes)
-
-
-@app.callback(*NOTICE, Input("master-upload", "contents"), prevent_initial_call=True)
-@action
-def import_sheet_upload(contents):
-    return imported(*manager.import_masters_from_book(repo, sheet_import.read_workbook(upload_bytes(contents))))
 
 
 @app.callback(*NOTICE, Input("history-upload", "contents"), prevent_initial_call=True)
@@ -1339,7 +1189,9 @@ def import_history_upload(contents):
 @action
 def seed_demo(_, year, month):
     mk = month_key(year, month)
+    masters.backup(repo, "デモデータを入れる前")
     sample_data.seed_masters(repo)
+    masters.backup(repo, "デモデータを入れたとき", initial=True)
     sample_data.seed_month(repo, mk)
     repo.save_assignments(mk, [])
     repo.save_messages(mk, [])
@@ -1363,11 +1215,9 @@ def settings_tab(bundle):
 
     def label_of(key, label, hint):
         changed = getattr(s, key) != getattr(default, key)
-        texts = [dmc.Group([dmc.Text(label, size="sm"),
+        texts = [dmc.Group([dmc.Text(label, size="sm"), info_tip(hint) if hint else None,
                             dmc.Badge(f"変更済み(初期値 {getattr(default, key)})", color="orange", variant="light",
                                       size="sm") if changed else None], gap="xs")]
-        if hint:
-            texts.append(dmc.Text(hint, size="xs", c="dimmed"))
         return dmc.Stack(texts, gap=0, style={"flex": 1})
 
     rows = [
@@ -1378,6 +1228,15 @@ def settings_tab(bundle):
         ], justify="space-between", py=6, style={"borderBottom": f"1px solid {BORDER}"})
         for key, label, hint in SETTING_LABELS
     ]
+    months = s.check_months.split(",") if s.check_months else []
+    rows.append(dmc.Group([
+        dmc.Group([dmc.Text("教室のソフトの確認をお願いする月", size="sm"),
+                   info_tip("この月になると、教室のソフトの確認が済むまで画面の上でお知らせします。空にすると出ません。"),
+                   dmc.Badge("変更済み(初期値 3月・8月)", color="orange", variant="light", size="sm")
+                   if s.check_months != default.check_months else None], gap="xs", style={"flex": 1}),
+        dmc.MultiSelect(id={"type": "setting", "key": "check_months"}, value=months, size="sm", w=220,
+                        data=[{"label": f"{m}月", "value": str(m)} for m in range(1, 13)]),
+    ], justify="space-between", py=6, style={"borderBottom": f"1px solid {BORDER}"}))
     reset = dcc.ConfirmDialogProvider(
         dmc.Button("すべて初期値に戻す", variant="default", size="sm", radius="md"), id="settings-reset",
         message="設定(メールのひな形も)をすべて初期値に戻します。保存していた値は消えます。よろしいですか?")
@@ -1385,8 +1244,9 @@ def settings_tab(bundle):
     mail = dmc.Stack([
         dmc.TextInput(id="mail-subject", label="件名", value=s.mail_subject or subject, size="sm"),
         dmc.Textarea(id="mail-body", label="本文", value=s.mail_body or body, autosize=True, minRows=12, size="sm"),
-        dmc.Text("差し込み:" + " / ".join(f"{k} = {v}" for k, v in messages.FIELDS.items())
-                 + "。{日程} は必ず1回入れてください(確定した割り当てと照合します)。", size="xs", c="dimmed"),
+        dmc.Group([dmc.Text("差し込み:" + " ".join(messages.FIELDS), size="xs", c="dimmed"),
+                   info_tip(" / ".join(f"{k} = {v}" for k, v in messages.FIELDS.items())
+                            + "。{日程} は必ず1回入れてください(確定した割り当てと照合します)。")], gap=4),
         dmc.Group([button("メールのひな形を保存", "mail-save", primary=True),
                    button("標準の文面に戻す", "mail-default")], gap="xs"),
     ], gap="xs", maw=760)
@@ -1433,11 +1293,14 @@ def default_mail(_):
 def save_settings(_, values, ids):
     s = repo.load_settings()
     for value, i in zip(values, ids):
+        if i["key"] == "check_months":
+            s.check_months = ",".join(sorted(value or [], key=int))
+            continue
         if value in (None, "") or int(value) < 0:
             return alert("空欄または負の値があります。0以上の整数を入れてください。", "danger"), dash.no_update
         setattr(s, i["key"], int(value))
     repo.save_settings(s)
-    return done("設定を保存しました。次に案を作るときから反映されます。")
+    return done("設定を保存しました。")
 
 
 def danger_zone(bundle):
@@ -1452,11 +1315,10 @@ def danger_zone(bundle):
         dmc.Button("すべてのデータを消す", variant="filled", color="red", size="sm", radius="md"),
         id="reset-all",
         message="マスター・設定・すべての月の開催枠・割り当て・連絡文・取り込んだ実績を、すべて消します。"
-                "消したデータは元に戻せません。よろしいですか?")
+                "あとで戻せるのはマスターだけです(「マスター」の「前の状態に戻す」)。よろしいですか?")
     return dmc.Paper([
         dmc.Text("データを消す", fw=600, size="sm", c="red"),
-        dmc.Text("取り込み直してやり直したいときに使います。消す前に「CSVで保存」などで控えを取ってください。",
-                 size="xs", c="dimmed", mb="sm"),
+        dmc.Text("消す前に「CSVで保存」で控えを取る", size="xs", c="dimmed", mb="sm"),
         dmc.Group([month_btn, all_btn], gap="xs"),
     ], withBorder=True, radius="md", p="md", mt="xl", maw=640, style={"borderColor": "var(--mantine-color-red-3)"})
 
@@ -1473,8 +1335,9 @@ def reset_month(_, year, month):
 @app.callback(*NOTICE, Input("reset-all", "submit_n_clicks"), prevent_initial_call=True)
 @action
 def reset_all(_):
+    masters.backup(repo, "すべてのデータを消す前")
     repo.reset_all()
-    return done("すべてのデータを消しました。「マスター」で調整共有シートを取り込むところから始めてください。")
+    return done("すべてのデータを消しました。マスターは「前の状態に戻す」で戻せます。")
 
 
 @app.callback(*NOTICE, Input("settings-reset", "submit_n_clicks"), prevent_initial_call=True)

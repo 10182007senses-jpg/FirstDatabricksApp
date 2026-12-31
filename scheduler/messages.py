@@ -14,8 +14,8 @@ from .models import PERIOD_LABEL, Assignment, Context
 from .solver import new_id
 
 PLACEHOLDER = "[[SCHEDULE]]"
-KIND_LABEL = {"notice": "依頼", "addition": "追加依頼", "unplaced": "回答ありがとう(今回は組めず)",
-              "declined": "回答ありがとう(対応可の日なし)",
+KIND_LABEL = {"notice": "依頼", "addition": "追加依頼", "unplaced": "割り当てなし",
+              "declined": "対応日なし",
               # 以前の版で作った下書き(表示だけ)
               "thanks": "お礼と来月のお願い", "hp": "HP業者への連絡"}
 # 講師の日程を載せる連絡文

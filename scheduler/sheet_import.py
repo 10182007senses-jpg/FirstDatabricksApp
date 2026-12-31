@@ -111,7 +111,7 @@ class MasterImport:
 
 
 # 優先・予備に書かれた授業だけに使う教室の初期値(広報の先生のヒアリング: 502・503 は esports 用)。
-# 教室シートで「〇〇のみ使用」と書かれた教室(lab1)も同じ扱い。マスター画面の「教室」で直せる
+# 教室シートで「〇〇のみ使用」と書かれた教室(lab1)も同じ扱い。画面には出さない(取り込みで決まる)
 DEDICATED_ROOMS = {"502", "503"}
 
 
@@ -128,6 +128,8 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
 
     # ---- 教室とソフト
     rooms, room_software, software = [], [], {}
+    turned_off = {r["room_id"] for r in existing.get("room", []) if r["usable"] is False}
+    kept_off = []
     h = find_header(room_rows)
     for row in room_rows[h + 1:]:
         name = norm(cell(row, 1))
@@ -136,7 +138,9 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
         spec = norm(cell(row, 2))
         usable = spec != "使用しない"
         rid = stable_id("r", name)
-        rooms.append({"room_id": rid, "name": name, "usable": usable,
+        if usable and rid in turned_off:  # 画面で「いつも使わない」にした教室は、取り込み直しても使わないまま
+            kept_off.append(name)
+        rooms.append({"room_id": rid, "name": name, "usable": usable and rid not in turned_off,
                       "only_listed": spec.endswith("のみ使用") or name in DEDICATED_ROOMS})
         if not usable or spec.endswith("のみ使用"):
             continue  # 「機械工作のみ使用」のように、ソフトではなく用途が書かれている
@@ -145,6 +149,9 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
             software.setdefault(sid, soft)
             room_software.append({"room_id": rid, "software_id": sid, "valid_from": None, "valid_to": None,
                                   "confirmed_on": date.today()})
+    if kept_off:
+        notes.append("「いつも使わない教室」のままにしました:" + "、".join(kept_off)
+                     + "。使うときは「マスター」の「教室」で「使う」にしてください")
     room_by_name = {r["name"]: r["room_id"] for r in rooms}
     room_soft_ids = {r["software_id"] for r in room_software}
 
@@ -207,6 +214,9 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
         if t["teacher_id"] not in teachers:
             teachers[t["teacher_id"]] = {**t, "active": False}
 
+    for rows in (rooms, courses.values(), teachers.values()):  # 画面にもシートの順で並べる
+        for i, r in enumerate(rows):
+            r["sort_order"] = i
     result.tables = {
         "room": rooms,
         "software": [{"software_id": k, "name": v} for k, v in sorted(software.items(), key=lambda x: x[1])],
@@ -253,6 +263,11 @@ def parse_answer(text) -> list[str]:
     return []
 
 
+def is_email_header(header: str) -> bool:
+    """メールアドレスの列か。フォームの表示言語によって「メールアドレス」か「Email Address」になる。"""
+    return "メール" in header or "email" in header.lower()
+
+
 def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]]:
     """フォームの回答の表(1行目が質問、1行1人)を、{name, email, day, period} の行にする。
 
@@ -263,14 +278,15 @@ def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]
         return [], ["回答がありません"]
     head = [str(c or "") for c in rows[0]]
     year, target = int(month[:4]), int(month[5:7])
-    email_col = next((i for i, c in enumerate(head) if "メール" in c), None)
+    email_col = next((i for i, c in enumerate(head) if is_email_header(c)), None)
     name_col = next((i for i, c in enumerate(head) if "講師名" in c or "名前" in c), None)
     if name_col is None:
         raise ValueError("講師名の列(見出しに「講師名」か「名前」を含む列)が見つかりません")
     day_cols = []
     for i, c in enumerate(head):
         m = _DAY.search(c)
-        if m and i not in (email_col, name_col):
+        # 【ご相談】の列は、見出しに日付があっても開催日の列ではない(臨時の相談)
+        if m and i not in (email_col, name_col) and "相談" not in c:
             mon, d = int(m.group(1)), int(m.group(2))
             y = year - 1 if (target == 1 and mon == 12) else year + 1 if (target == 12 and mon == 1) else year
             day_cols.append((i, date(y, mon, d)))
