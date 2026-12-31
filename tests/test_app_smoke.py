@@ -245,3 +245,24 @@ def test_rooms_always_off(app_module):
 
     mod.save_rooms_off(set())
     assert room in mod.repo.load(month).ctx.rooms
+
+
+def test_saving_rooms_keeps_dedicated_mark(app_module):
+    """専用の教室の印(only_listed)は画面に出さないが、「教室」を保存しても消えない。"""
+    from scheduler import sample_data
+
+    mod = app_module
+    sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
+    rows = mod.repo.read("room")
+    first = rows[0]["room_id"]
+    mod.repo.replace("room", [{**r, "only_listed": r["room_id"] == first} for r in rows])
+    assert "書かれた授業だけ" not in str(mod.render("master", "2026", "12", 0)[0])
+
+    data = [{"room_id": r["room_id"], "name": r["name"], "usable": "はい"} for r in rows]
+    data[0]["name"] = "工作室"
+    data.append({"name": "新しい教室", "usable": "はい"})
+    mod.repo.replace("room", mod.keep_hidden_columns("room", mod.parse_master_rows("room", data)))
+    saved = {r["name"]: r for r in mod.repo.read("room")}
+    assert saved["工作室"]["only_listed"] is True and saved["工作室"]["room_id"] == first
+    assert not saved["新しい教室"]["only_listed"] and len(saved) == len(rows) + 1
+    assert mod.repo.load("2026-12").ctx.dedicated_rooms == {first}

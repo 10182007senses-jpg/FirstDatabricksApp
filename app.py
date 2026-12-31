@@ -1177,10 +1177,8 @@ MASTERS = [
      [("course_id", "体験授業", "ref:course", True), ("room_id", "教室", "ref:room", True),
       ("priority", "区分", "priority", True), ("sort_order", "順番", "int", True)]),
     ("room", "教室", "教室シートから取り込みます。「使う」が「いいえ」の教室は割り当てに使いません(いつも使えない教室)。"
-     "「書かれた授業だけ」が「はい」の教室は、体験授業一覧で優先・予備に書いた授業だけに使います(lab1・502・503 など)。"
      "第一校舎の使える教室が埋まるまで授業を入れます。",
-     [("name", "教室名", "text", True), ("usable", "使う", "bool", True),
-      ("only_listed", "書かれた授業だけ", "bool", True)]),
+     [("name", "教室名", "text", True), ("usable", "使う", "bool", True)]),
     ("room_alternative", "代わりの教室", "工事中などに、元の教室の授業を入れてよい教室と期限(R11。ルール一覧 No.4)。"
      "ここに書いた教室(第三校舎など)は、代わりとしてだけ使います。日付は 2027-02-28 の形で入れます。",
      [("room_id", "元の教室", "ref:room", True), ("alt_room_id", "代わりの教室", "ref:room", True),
@@ -1329,6 +1327,16 @@ def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
     return rows
 
 
+def keep_hidden_columns(table: str, rows: list[dict]) -> list[dict]:
+    """画面に出していない列(教室の only_listed など)は、保存しても今の値のままにする。"""
+    id_col = ID_COLUMN.get(table)
+    if not id_col:
+        return rows
+    shown = {field for field, *_ in MASTER_SPEC[table]}
+    old = {r[id_col]: {k: v for k, v in r.items() if k not in shown} for r in repo.read(table)}
+    return [{**old.get(row[id_col], {}), **row} for row in rows]
+
+
 @app.callback(*NOTICE, Input({"type": "master-save", "name": ALL}, "n_clicks"),
               State({"type": "master", "name": ALL}, "data"), State({"type": "master", "name": ALL}, "id"),
               prevent_initial_call=True)
@@ -1336,7 +1344,7 @@ def parse_master_rows(table: str, data: list[dict]) -> list[dict]:
 def save_master(_, all_data, ids):
     table = ctx.triggered_id["name"]
     data = next(d for d, i in zip(all_data, ids) if i["name"] == table)
-    rows = parse_master_rows(table, data)
+    rows = keep_hidden_columns(table, parse_master_rows(table, data))
     repo.replace(table, rows)
     label = next(lbl for name, lbl, _, _ in MASTERS if name == table)
     return done(f"「{label}」を{len(rows)}件保存しました。")
