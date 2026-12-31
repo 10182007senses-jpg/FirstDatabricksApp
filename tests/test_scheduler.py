@@ -391,8 +391,8 @@ def test_plan_by_priority_keeps_must_rules(repo):
     assert all(len(v) == 1 for v in per_day.values())
 
 
-def test_free_teachers_are_listed_right_of_the_table(repo):
-    """CSV の右に、その日に空いている講師の名前を書く(片方の枠だけなら印を付ける)。早見表 Excel には書かない。"""
+def test_free_teachers_are_only_on_screen(repo):
+    """その日に空いている講師は画面用(片方の枠だけなら印を付ける)。早見表 Excel と CSV には書かない。"""
     from io import BytesIO
 
     from openpyxl import load_workbook
@@ -402,11 +402,12 @@ def test_free_teachers_are_listed_right_of_the_table(repo):
     ctx = repo.load(MONTH).ctx
     # 12/6 の対応可能: 青木(終日) 上田(午前) 木村(午前) 小川(午後) 工藤(午後)
     a = Assignment("a1", slot_id_of(D1, "AM"), "c_python", "t_03", "r_401")
-    assert solver.free_teachers(D1, [a], ctx) == ["小川(午後)", "工藤(午後)", "木村(午前)", "青木"]
+    assert [label for _, label in solver.free_teacher_ids(D1, [a], ctx)] == ["小川(午後)", "工藤(午後)", "木村(午前)", "青木"]
 
     csv_text = manager.export_csv([a], ctx)
     head, row = csv_text.lstrip("\ufeff").splitlines()[:2]
-    assert head.endswith(",その日に空いている講師") and row.endswith(",小川(午後)、工藤(午後)、木村(午前)、青木")
+    assert head == "日付,時間帯,体験授業,講師,教室"
+    assert len(row.split(",")) == 5 and not any(t in csv_text for t in ("小川", "工藤", "木村", "青木"))
     ws = load_workbook(BytesIO(quickref.build_quickref([a], ctx))).active
     cells = [str(c.value) for r in ws.iter_rows() for c in r if c.value]
     assert not any(word in c for c in cells for word in ("空いている講師", "空き教室", "小川", "工藤", "木村", "青木"))
