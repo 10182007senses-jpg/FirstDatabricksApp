@@ -74,8 +74,7 @@ def _list(kind: str, heads: tuple[str, ...], rows: list[list], tip: str | None =
     ], className="row-open") for (rid, name), *cells, marks in rows]
     return html.Div([
         dmc.Group([
-            dmc.Group([dmc.Text(f"{len(rows)}件。行を押すと直せます", size="sm", c="dimmed"),
-                       info_tip(tip) if tip else None], gap=4),
+            info_tip("行を押すと直せます" + (f"。{tip}" if tip else "")),
             dmc.Button(f"{word}を追加", id={"type": f"{kind}-open", "id": ""}, size="sm", radius="md"),
         ], justify="space-between", my="sm"),
         dmc.Table([dmc.TableThead(dmc.TableTr([dmc.TableTh(t) for t in (*heads, "")])), dmc.TableTbody(body)],
