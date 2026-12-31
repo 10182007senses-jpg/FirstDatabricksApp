@@ -341,8 +341,7 @@ def readiness_card(bundle):
             dmc.Text("" if r["ok"] else r["todo"], size="sm", c="dimmed", style={"flex": 1}),
             None if r["ok"] or r["must"] else dmc.Badge("任意", variant="outline", color="gray", radius="sm", size="sm"),
         ], gap="sm", wrap="nowrap"))
-    return section("案を作る前の確認", dmc.Stack(rows, gap=8),
-                   hint="「!」の項目がそろうと「割り当て案を作る」を押せます。「任意」はなくても作れます。")
+    return section("案を作る前の確認", dmc.Stack(rows, gap=8))
 
 
 # ================================================================ 保存していない変更
@@ -501,9 +500,7 @@ def slot_card(bundle):
             button("開催枠を保存", "slots-save", primary=True),
         ], gap="xs"),
         step="1",
-        hint="開催する日の午前・午後にチェックを入れ(「両方選ぶ」で午前と午後をまとめて)、早見表のイベント名(例:ゲームお仕事体験W)と、"
-             "その日に優先して入れたい系統を選びます。"
-             "授業は 10:20〜11:50/13:30〜15:00。3・7・8月は平日も選べます。",
+        hint="午前 10:20〜11:50、午後 13:30〜15:00",
     )
 
 
@@ -613,9 +610,7 @@ def availability_card(bundle):
         *body,
         button("対応可能日を保存", "av-save", primary=True) if slots else None,
         step="2",
-        hint=f"Googleフォームの回答をスプレッドシートから Excel か CSV で書き出して選びます"
-             f"(開催日ごとに午前午後/午前のみ/午後のみ/対応不可)。フォームからの自動取り込みはしません。"
-             f"講師はメールアドレス、なければ名前で照合します。現在 {len(c.availability)} 件。",
+        hint="フォームの回答を Excel か CSV で書き出して選びます",
     )
 
 
@@ -687,8 +682,7 @@ def block_card(bundle):
         id="rooms-off", value=off, searchable=True, clearable=True, size="sm", maw=560, mb="md",
         placeholder=None if off else "教室を選ぶ", nothingFoundMessage="教室がありません",
         data=[{"label": n, "value": r} for r, n in sorted({**c.rooms, **c.unused_rooms}.items(), key=lambda x: x[1])],
-        label=dmc.Group([dmc.Text("いつも使わない教室", size="sm", fw=500),
-                         info_tip("ここで選んだ教室は、どの月の割り当てにも使いません。外すとまた使います。")], gap=4))
+        label="いつも使わない教室")
     return section(
         "使えない教室",
         dcc.Store(id="rooms-off-saved", data=off),
@@ -698,8 +692,6 @@ def block_card(bundle):
         dmc.Group([button("行を追加", "blocks-add"), button("使えない教室を保存", "blocks-save", primary=True)],
                   gap="xs", mt="sm"),
         step="3",
-        hint="教務側の行事(オリエンテーション、保護者会、esports大会など)で使えない教室を登録します。"
-             "登録漏れがあると、割り当て案が行事と重なります。",
     )
 
 
@@ -814,12 +806,7 @@ def plan_tab(bundle):
         alert("確定済みです。直す場合は「確定を解除」を押してください。", "success") if locked else None,
         None if locked else violations_block(must),
         section("割り当て表(早見表)", views,
-                hint="出力する早見表と同じ形です。授業のマスを押すと、授業・講師・教室・時間帯を直したり消したりできます。"
-                     "空いているマスや右の講師名を押すと、その日に授業を足せます。"
-                     "午前はMyスクール・午後は通常の授業にしたいときは、マスの時間帯を「午前」にして授業を Myスクール に変え、"
-                     "午後のマスを足します。直したら「修正を保存して再チェック」を押してください。"
-                     "オレンジの枠のマスは、必ず守るルールに違反しています。"
-                     "")
+                hint="マスを押すと直せます。空いているマスなら足せます。オレンジの枠はルール違反です。")
         if bundle.assignments else alert("まだ案がありません。「割り当て案を作る」を押してください。", "info"),
     ])
 
@@ -898,7 +885,7 @@ def quickref_grid(rows: list[dict], c, locked: bool):
     legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
         dmc.Badge(label, radius="sm", variant="outline", color="gray", style={"background": "#" + color, "color": "#333"})
         for label, color in quickref.legend(c)] + [
-        info_tip("薄い色のマスは、午前のみ(※が赤字)か午後のみ(※が紫字)")], gap=6, mt="xs")
+        info_tip("薄い色は、午前だけ(赤い※)か午後だけ(紫の※)の授業")], gap=6, mt="xs")
     outside = [r for r in rows if r["slot_id"] not in c.slots]
     stale = alert("開催枠から外れた割り当てがあります(早見表には出ません):" + "、".join(
         f"(開催枠なし){r['slot_id'][5:7].lstrip('0')}/{r['slot_id'][8:10].lstrip('0')} "
@@ -1167,9 +1154,7 @@ def msg_tab(bundle):
         ], value=str(i)))
     return html.Div([
         controls, check,
-        dmc.Group([dmc.Text("本文をコピーして、ふだんのメールで送る", size="sm", c="dimmed"),
-                   info_tip("右上のアイコンで本文をコピーし、ふだんのメールに貼り付けて送ってください。送信は先生が行います。")],
-                  gap=4, mb="xs"),
+        dmc.Text("本文をコピーして、ふだんのメールで送る", size="sm", c="dimmed", mb="xs"),
         dmc.Accordion(items, multiple=True, variant="separated", radius="md"),
     ])
 
@@ -1242,16 +1227,14 @@ def settings_tab(bundle):
     def panel(kind, who):
         subject, body = (getattr(s, k) or text for k, text in
                          zip(messages.TEMPLATE_KEYS[kind], messages.default_template(kind)))
-        fields = {k: v for k, v in messages.FIELDS.items() if kind == "notice" or k != "{日程}"}
+        fields = [k for k in messages.FIELDS if kind == "notice" or k != "{日程}"]
         return dmc.TabsPanel(dmc.Stack([
             dmc.Text(f"宛先:{who}", size="sm", c="dimmed"),
             dmc.TextInput(id={"type": "mail-subject", "kind": kind}, label="件名", value=subject, size="sm"),
             dmc.Textarea(id={"type": "mail-body", "kind": kind}, label="本文", value=body, autosize=True, minRows=12,
                          size="sm"),
             dmc.Group([dmc.Text("差し込み:" + " ".join(fields), size="xs", c="dimmed"),
-                       info_tip(" / ".join(f"{k} = {v}" for k, v in fields.items())
-                                + ("。{日程} は必ず1回入れてください(確定した割り当てと照合します)。"
-                                   if kind == "notice" else ""))], gap=4),
+                       info_tip("{日程} は必ず1回だけ入れます") if kind == "notice" else None], gap=4),
             dmc.Group([dmc.Button("この文面を標準に戻す", id={"type": "mail-default", "kind": kind}, variant="default",
                                   size="xs", radius="md"),
                        dmc.Text("戻したあと「ひな形を保存」を押すと決まります", size="xs", c="dimmed")], gap="xs"),
@@ -1263,8 +1246,7 @@ def settings_tab(bundle):
         dmc.Group([button("ひな形を保存", "mail-save", primary=True)]),
     ], gap="sm", maw=760)
     return html.Div([
-        section("連絡文のひな形", mail,
-                hint="「③ 連絡文」で作るメールの文面です。ここで直すと次に下書きを作るときから使います。"),
+        section("連絡文のひな形", mail),
         danger_zone(bundle),
     ])
 

@@ -129,11 +129,6 @@ def last_run(repo: Repo) -> dict | None:
     return max(runs, key=lambda r: r["started_at"] or "") if runs else None
 
 
-def run_result(r: dict) -> str:
-    return (f"回答{r['form_rows'] or 0}行・メール{r['mails'] or 0}通・提案{r['proposals'] or 0}件・"
-            f"要確認{r['needs_review'] or 0}件")
-
-
 def _job_minutes(repo: Repo) -> int:
     try:
         return int(float(repo.agent_settings().get("agent_job_minutes", 0) or 0))
@@ -153,21 +148,17 @@ def next_run(repo: Repo, r: dict | None) -> str | None:
 
 
 def status_line(repo: Repo) -> str:
-    """動いていることの表示を、1文の言葉にしたもの(ⓘ と読み上げに使う)。"""
+    """最後に確かめた時刻と次の時刻(時刻に重ねると出る説明と、読み上げに使う)。"""
     r = last_run(repo)
     if r is None:
-        return "見張り:まだ一度も動いていません"
-    line = f"最後に見張った:{_hm(r['started_at'])}({run_result(r)})"
-    if r.get("error"):
-        line += f" 失敗:{str(r['error'])[:80]}"
+        return "まだ一度も動いていません"
+    line = f"最後の確認 {_hm(r['started_at'])}" + ("(失敗)" if r.get("error") else "")
     nxt = next_run(repo, r)
-    every = _job_minutes(repo)
-    line += f" ・ 次に見張る:{nxt}ごろ({every}分ごと)" if nxt else " ・ 次に見張る:定期実行なし(ジョブを手で実行)"
-    return line
+    return f"{line}、次は {nxt} ごろ" if nxt else line
 
 
 def status_bar(repo: Repo):
-    """動いていることの表示(T13)。●の色で状態、時刻、アイコンと数で結果を見せる。言葉の全文は重ねると出る。"""
+    """動いていることの表示(T13)。●の色で状態、時刻、アイコンと数で結果を見せる。数の意味は、重ねると出る。"""
     r = last_run(repo)
     text = status_line(repo)
     if r is None:
@@ -176,20 +167,19 @@ def status_bar(repo: Repo):
         state, color, when = "失敗", "red", _hm(r["started_at"])
     else:
         state, color, when = "見張り中", "teal", _hm(r["started_at"])
-    parts = [icon("dot", color=f"var(--mantine-color-{color}-6)", size=10),
-             dmc.Text(when, size="xs", fw=500, style={"whiteSpace": "nowrap"})]
+    parts = [dmc.Tooltip(dmc.Group([icon("dot", color=f"var(--mantine-color-{color}-6)", size=10),
+                                    dmc.Text(when, size="xs", fw=500, style={"whiteSpace": "nowrap"})], gap=6),
+                         label=text, withArrow=True, position="bottom-start")]
     if r is not None:
-        parts += [count_chip("form", r["form_rows"] or 0, "フォームの回答(行)"),
-                  count_chip("mail", r["mails"] or 0, "読んだメール(通)"),
-                  count_chip("check", r["proposals"] or 0, "作った提案(件)", "accent"),
-                  count_chip("alert", r["needs_review"] or 0, "要確認(件)", "orange")]
+        parts += [count_chip("form", r["form_rows"] or 0, "フォームの回答"),
+                  count_chip("mail", r["mails"] or 0, "読んだメール"),
+                  count_chip("check", r["proposals"] or 0, "提案", "accent"),
+                  count_chip("alert", r["needs_review"] or 0, "要確認", "orange")]
         if r.get("error"):
             parts.append(dmc.Badge("失敗", color="red", variant="light", radius="sm", size="sm"))
     nxt = next_run(repo, r)
     parts.append(dmc.Text(f"次 {nxt}" if nxt else "次:手動", size="xs", c="dimmed", style={"whiteSpace": "nowrap"}))
-    return dmc.Tooltip(dmc.Group(parts, gap=6, wrap="wrap", mb="xs", id="agent-status",
-                                 **{"aria-label": text, "data-state": state}),
-                       label=text, multiline=True, w=300, withArrow=True, position="bottom-start")
+    return dmc.Group(parts, gap=6, wrap="wrap", mb="xs", id="agent-status", **{"aria-label": text, "data-state": state})
 
 
 def activity(repo: Repo, month: str, since: str | None) -> dict:
@@ -366,7 +356,7 @@ def aside(poll: int = POLL_MINUTES):
         dcc.Store(id="agent-tick"),
         dcc.Interval(id="agent-poll", interval=max(1, poll) * 60_000, disabled=poll <= 0),
         # 左の境目。ドラッグで幅を変え、ダブルクリックで元の幅に戻す
-        html.Div(className="aside-resizer", title="ドラッグで幅を変える(ダブルクリックで元に戻す)"),
+        html.Div(className="aside-resizer", title="ドラッグで幅を変える"),
         dcc.Store(id="aside-width", storage_type="local"),  # 変えた幅をブラウザに覚えておく
         dcc.Store(id="chat-confirm"),  # 2回目の承認を待っている提案
         dcc.Store(id="chat-history", data=[]),  # 会話(画面の中だけ。DB には残さない)

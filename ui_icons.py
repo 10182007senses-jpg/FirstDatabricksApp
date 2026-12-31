@@ -21,10 +21,10 @@ def icon(name: str, color: str | None = None, size: int = 16, label: str | None 
 
 
 def info_tip(text: str, size: int = 15):
-    """説明文を本文に出さず、ⓘ に重ねると出す。キーボードで選んでも出る。"""
+    """ⓘ に重ねると出る説明。知らないと間違えることだけを、短く1〜2文で書く。キーボードで選んでも出る。"""
     return dmc.Tooltip(
         html.Span(icon("info", size=size), tabIndex=0, className="info-tip", role="img", **{"aria-label": text}),
-        label=text, multiline=True, w=320, withArrow=True, position="bottom-start",
+        label=text, multiline=True, w="max-content", maw=300, withArrow=True, position="bottom-start",
         events={"hover": True, "focus": True, "touch": True},
     )
 

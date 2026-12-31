@@ -124,11 +124,11 @@ def test_status_bar_before_and_after_a_run(agent_repo):
     assert "まだ一度も動いていません" in ui_chat.status_line(agent_repo)
     run.run_once(agent_repo, lambda _id: demo_data.form_rows())
     t = ui_chat.status_line(agent_repo)
-    assert "最後に見張った" in t and "回答10行" in t and "定期実行なし" in t
+    assert t.startswith("最後の確認 ") and "次" not in t
     bar = ui_chat.status_bar(agent_repo)
-    assert bar.label == t and "次:手動" in texts(bar)  # 画面には短く、全文は重ねると出る
+    assert bar.children[0].label == t and "次:手動" in texts(bar)
     agent_repo.save_agent_settings({"agent_job_minutes": "30"})
-    assert "30分ごと" in ui_chat.status_line(agent_repo)
+    assert "次は " in ui_chat.status_line(agent_repo)
     assert "次 " in texts(ui_chat.status_bar(agent_repo))
 
 
