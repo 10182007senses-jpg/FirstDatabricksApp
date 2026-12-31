@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import io
+import unicodedata
 from dataclasses import dataclass
 
 from openpyxl import Workbook
@@ -100,6 +101,13 @@ CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 TIME_TEXT = "集合時間　10:05／13:15\n授業時間　10:20～11:50\n授業時間　13:30～15:00"
 PER_COLUMN = 2  # 1列に上下2つ
 MIN_COLUMNS = 5  # 早見表は E〜I の5列
+COURSE_WIDTH = 55  # Excel の授業の列の幅(長い授業名があれば、その列だけ広げる)
+
+
+def text_width(text: str, size: int) -> float:
+    """太字で書いた1行が収まる Excel の列の幅。列の幅1は約7ピクセル、全角1文字は文字の大きさの4/3ピクセル。"""
+    em = sum(1 if unicodedata.east_asian_width(ch) in "WFA" else 0.7 for ch in text)
+    return em * size * 4 / 3 / 7 + 3  # 3 は左右の余白
 
 
 @dataclass
@@ -249,7 +257,9 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.column_dimensions["C"].width = 12.4
     ws.column_dimensions["D"].width = 52.9
     for col in range(first, last + 1):
-        ws.column_dimensions[get_column_letter(col)].width = 55
+        cells = [b.cells[i] for b in blocks for i in range(col - first, len(b.cells), width) if b.cells[i]]
+        ws.column_dimensions[get_column_letter(col)].width = max(
+            [COURSE_WIDTH] + [text_width(split_name(c)[0], 18) for c in cells] + [text_width(c.who, 13) for c in cells])
     ws.column_dimensions[get_column_letter(extra)].width = 60
     ws.column_dimensions[get_column_letter(rooms_col)].width = 40
     # 色の凡例(表の下)

@@ -624,6 +624,27 @@ def test_quickref_colors_only_half_day_note(repo):
         assert mark.text == note and mark.font.color.rgb == "FF" + quickref.HALF_TEXT_COLOR[period]
 
 
+def test_quickref_widens_column_for_long_course_name(repo):
+    """Excel でも授業名が折り返さないように、長い授業名がある列だけ広げる。"""
+    import io
+    from dataclasses import replace
+    from openpyxl import load_workbook
+    from scheduler import quickref
+    ctx = repo.load(MONTH).ctx
+    slot = min(ctx.slots.values(), key=lambda s: (s.day, s.period))
+    long_id, short_id = list(ctx.courses)[:2]
+    ctx.courses[long_id] = replace(ctx.courses[long_id], name="Pythonを使用してじゃんけんゲームをつくろう！")
+    ctx.courses[short_id] = replace(ctx.courses[short_id], name="動画編集体験")
+    teacher, room = next(iter(ctx.teachers)), next(iter(ctx.rooms))
+    plan = [Assignment(c, slot.slot_id, c, teacher, room) for c in (long_id, short_id)]
+    ws = load_workbook(io.BytesIO(quickref.build_quickref(plan, ctx))).active
+    widths = {str(c.value).split("\n")[0]: ws.column_dimensions[c.column_letter].width
+              for row in ws.iter_rows() for c in row if c.value}
+    # 18pt の全角1文字は 24px、列の幅1は約 7px
+    assert widths["Pythonを使用してじゃんけんゲームをつくろう！"] * 7 >= 19 * 24 + 6 * 14
+    assert widths["動画編集体験"] == quickref.COURSE_WIDTH
+
+
 def test_creator_day_max(repo):
     """クリエイターは、その日に優先する系統でなければ1日に上限まで。"""
     ctx = repo.load(MONTH).ctx
