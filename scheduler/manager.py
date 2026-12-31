@@ -4,9 +4,11 @@
 """
 from __future__ import annotations
 
+import copy
 import csv
 import re
 import io
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -127,6 +129,29 @@ def unconfirm(repo: Repo, month: str) -> None:
     repo.save_assignments(month, plan)
     repo.save_messages(month, [m for m in bundle.messages if m.status == "sent"])
     repo.set_status(month, "draft")
+
+
+# 「① 準備」で決める内容。確定したあとに変わったら、確定を解除する
+_PREP = ("slots", "events", "day_focus", "availability", "respondents", "room_blocks", "unused_rooms")
+
+
+@contextmanager
+def prep_change(repo: Repo, month: str):
+    """この中で準備の内容が変わったら、確定(連絡済も)を解除する。同じ内容の保存なら確定のまま。
+
+    解除したら、渡した dict の unconfirmed を True にする。送信済みの連絡文は残る。
+    途中で失敗しても、それまでに保存された分があれば解除する。
+    """
+    bundle = repo.load(month)
+    locked = bundle.status in ("confirmed", "contacted")
+    before = {k: copy.copy(getattr(bundle.ctx, k)) for k in _PREP}
+    result = {"unconfirmed": False}
+    try:
+        yield result
+    finally:
+        if locked and any(getattr(repo.load(month).ctx, k) != v for k, v in before.items()):
+            unconfirm(repo, month)
+            result["unconfirmed"] = True
 
 
 # ---------------------------------------------------------------- F8: 連絡文

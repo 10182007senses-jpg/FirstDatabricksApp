@@ -435,7 +435,11 @@ def prep_tab(bundle):
     if not c.teachers or not c.rooms or not c.courses:
         return alert("先に「マスター」で授業・講師・教室を足してください。"
                      "動きを試すだけなら、マスターの「デモデータを入れる」が使えます。", "info")
-    return html.Div([slot_card(bundle), availability_card(bundle), block_card(bundle)])
+    # 知らずに確定を外さないように、先に知らせる
+    note = {"confirmed": "確定済みです。ここを変えて保存すると、確定が解除されます。",
+            "contacted": "連絡済みです。ここを変えて保存すると、確定が解除されます(送った連絡文は残ります)。"}.get(bundle.status)
+    return html.Div([alert(note, "info") if note else None,
+                     slot_card(bundle), availability_card(bundle), block_card(bundle)])
 
 
 # 「優先する系統」でまとめて選ぶ系統(広報の先生の要望: IT とロボットは同じジャンルとして扱う)
@@ -556,6 +560,14 @@ def pick_both_periods(_, checked, ids):
     return [on if i in mine else v for i, v in enumerate(checked)], True
 
 
+def prep_done(change, message, notes=None, warn=False):
+    """準備を保存したあとの知らせ。確定を解除したときは、そのことを最初に書く。"""
+    notes = list(notes or [])
+    if change["unconfirmed"]:
+        notes.insert(0, "内容が変わったので、確定を解除しました。「② 割り当て案」で確かめて、もう一度確定してください")
+    return done(message, "warning" if warn or change["unconfirmed"] else "success", notes or None)
+
+
 @app.callback(*NOTICE, Input("slots-save", "n_clicks"),
               State({"type": "slot", "key": ALL}, "checked"), State({"type": "slot", "key": ALL}, "id"),
               State({"type": "event", "day": ALL}, "value"), State({"type": "event", "day": ALL}, "id"),
@@ -568,18 +580,19 @@ def save_slots(_, values, ids, names, name_ids, focus, focus_ids, year, month):
     days = {d for d, _ in picks}
     events = {date.fromisoformat(i["day"]): (n or "") for n, i in zip(names, name_ids)
               if date.fromisoformat(i["day"]) in days}
-    removed = manager.change_slots(repo, mk, picks)
-    repo.save_events(mk, events)
-    repo.save_day_focus(mk, {date.fromisoformat(i["day"]): g for g, i in zip(focus, focus_ids)
-                             if date.fromisoformat(i["day"]) in days})
+    with manager.prep_change(repo, mk) as change:
+        removed = manager.change_slots(repo, mk, picks)
+        repo.save_events(mk, events)
+        repo.save_day_focus(mk, {date.fromisoformat(i["day"]): g for g, i in zip(focus, focus_ids)
+                                 if date.fromisoformat(i["day"]) in days})
     notes = []
     if removed["assignment"]:
         manual = f"(うち手で直した行{removed['manual']}件)" if removed["manual"] else ""
         notes.append(f"外した枠の割り当てを{removed['assignment']}件{manual}消しました。"
-                     "確定済みだった案は下書きに戻しました。「② 割り当て案」で確認してください")
+                     "「② 割り当て案」で確認してください")
     if removed["availability"]:
         notes.append(f"外した枠の対応可能日を{removed['availability']}件消しました")
-    return done(f"開催枠を{len(picks)}件保存しました。", "warning" if removed["assignment"] else "success", notes)
+    return prep_done(change, f"開催枠を{len(picks)}件保存しました。", notes, warn=bool(removed["assignment"]))
 
 
 def availability_card(bundle):
@@ -632,12 +645,14 @@ def availability_result(n: int) -> str:
 @action
 def import_upload(contents, filename, year, month):
     mk = month_key(year, month)
-    if str(filename or "").lower().endswith(".xlsx"):
-        n, notes = manager.import_availability_from_book(repo, mk, sheet_import.read_workbook(upload_bytes(contents)))
-    else:
-        records = manager.parse_availability_csv(decode_upload(contents))
-        n, notes = manager.import_availability(repo, mk, records)
-    return done(availability_result(n), "success" if n else "warning", notes)
+    with manager.prep_change(repo, mk) as change:
+        if str(filename or "").lower().endswith(".xlsx"):
+            n, notes = manager.import_availability_from_book(repo, mk,
+                                                             sheet_import.read_workbook(upload_bytes(contents)))
+        else:
+            records = manager.parse_availability_csv(decode_upload(contents))
+            n, notes = manager.import_availability(repo, mk, records)
+    return prep_done(change, availability_result(n), notes, warn=not n)
 
 
 @app.callback(*NOTICE, Input("av-save", "n_clicks"),
@@ -646,8 +661,10 @@ def import_upload(contents, filename, year, month):
 @action
 def save_availability(_, values, ids, year, month):
     pairs = {(i["t"], i["s"]) for v, i in zip(values, ids) if v}
-    repo.save_availability(month_key(year, month), pairs)
-    return done(f"対応可能日を{len(pairs)}件保存しました。")
+    mk = month_key(year, month)
+    with manager.prep_change(repo, mk) as change:
+        repo.save_availability(mk, pairs)
+    return prep_done(change, f"対応可能日を{len(pairs)}件保存しました。")
 
 
 def block_card(bundle):
@@ -733,7 +750,6 @@ def save_rooms_off(off: set[str]) -> None:
 @action
 def save_blocks(_, data, off, year, month):
     mk = month_key(year, month)
-    save_rooms_off(set(off or []))
     slots = repo.load(mk).ctx.slots
     blocks, skipped = {}, 0
     for row in data or []:
@@ -746,9 +762,11 @@ def save_blocks(_, data, off, year, month):
             sid = slot_id_of(date.fromisoformat(row["day"]), p)
             if sid in slots:
                 blocks[(row["room_id"], sid)] = (row.get("reason") or "").strip()
-    repo.save_room_blocks(mk, blocks)
+    with manager.prep_change(repo, mk) as change:
+        save_rooms_off(set(off or []))
+        repo.save_room_blocks(mk, blocks)
     notes = [f"日付か教室が空の行を{skipped}件読み飛ばしました"] if skipped else None
-    return done(f"保存しました。いつも使わない教室:{len(off or [])}室、この月だけ使えない日:{len(blocks)}枠分", notes=notes)
+    return prep_done(change, f"保存しました。いつも使わない教室:{len(off or [])}室、この月だけ使えない日:{len(blocks)}枠分", notes)
 
 
 # ================================================================ ② 割り当て案

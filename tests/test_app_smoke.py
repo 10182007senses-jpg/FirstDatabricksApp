@@ -295,3 +295,73 @@ def test_setting_is_dirty_only_when_changed(app_module):
     with pytest.raises(PreventUpdate):
         app_module.mark_setting_dirty([5], ids)
     assert app_module.mark_setting_dirty([6], ids) is True and app_module.mark_setting_dirty([""], ids) is True
+
+
+def test_changing_prep_unconfirms(app_module):
+    """確定・連絡済のあとに準備の内容を変えて保存すると、確定が解除される。同じ内容の保存なら確定のまま。"""
+    from scheduler import manager, sample_data
+
+    mod, repo, m = app_module, app_module.repo, "2026-12"
+    sample_data.seed_masters(repo)
+    sample_data.seed_month(repo, m)
+    manager.create_plan(repo, m)
+    c = repo.load(m).ctx
+    days = sorted({s.day for s in c.slots.values()})
+    day_ids = [{"type": "event", "day": d.isoformat()} for d in days]
+    table = [{"day": s[:10], "period": "午前" if s[11:] == "AM" else "午後", "room_id": r, "reason": why}
+             for (r, s), why in c.room_blocks.items()]
+    av = sorted((t, s) for t in c.teachers for s in c.slots)
+
+    def slots(names=None, drop=None):
+        keys = sorted(c.slots)
+        return mod.save_slots.__wrapped__(
+            1, [k != drop for k in keys], [{"type": "slot", "key": k} for k in keys],
+            names or [c.event_name(d) if d in c.events else "" for d in days], day_ids,
+            [c.day_focus.get(d) for d in days], day_ids, "2026", "12")
+
+    def avail(flip=None):
+        return mod.save_availability.__wrapped__(
+            1, [((t, s) in c.availability) != ((t, s) == flip) for t, s in av],
+            [{"type": "av", "t": t, "s": s} for t, s in av], "2026", "12")
+
+    def blocks(rows=table, off=()):
+        return mod.save_blocks.__wrapped__(1, rows, list(off), "2026", "12")
+
+    def after(save, *args, contacted=False, **kw):
+        """確定(連絡済)にしてから保存し、(状態, 知らせに解除と書いてあるか) を返す。"""
+        assert manager.confirm(repo, m) == [] and repo.load(m).status == "confirmed"
+        if contacted:
+            manager.create_messages(repo, m, "竹内")
+            manager.mark_contacted(repo, m)
+        out = str(save(*args, **kw)[0])
+        status = repo.load(m).status
+        assert all(a.status == ("draft" if status == "draft" else "confirmed") for a in repo.load(m).assignments)
+        return status, "確定を解除しました" in out
+
+    same, undone = ("confirmed", False), ("draft", True)
+    assert [after(slots), after(avail), after(blocks)] == [same] * 3
+    assert "確定が解除されます" in str(mod.render("prep", "2026", "12", 0)[0])
+    assert after(slots, names=["新しいイベント"] * len(days)) == undone
+    assert "確定が解除されます" not in str(mod.render("prep", "2026", "12", 0)[0])
+    slots()  # 名前を戻す
+
+    # 使っていない先生・教室を変えて、割り当て自体は違反にならないようにする
+    used = {(a.teacher_id, a.slot_id) for a in repo.load(m).assignments}
+    free = next(p for p in av if p not in used)
+    assert after(avail, flip=free) == undone
+    avail()
+    rooms = {a.room_id for a in repo.load(m).assignments}
+    spare = next((r for r in c.rooms if r not in rooms), None)
+    busy = {(a.room_id, a.slot_id) for a in repo.load(m).assignments}
+    r, s = next((r, s) for r in c.rooms for s in sorted(c.slots) if (r, s) not in busy | set(c.room_blocks))
+    row = {"day": s[:10], "period": "午前" if s[11:] == "AM" else "午後", "room_id": r, "reason": "点検"}
+    assert after(blocks, table + [row]) == undone
+    blocks()
+    if spare:
+        assert after(blocks, off=[spare]) == undone
+        blocks()
+    assert after(blocks, table + [row], contacted=True) == undone
+    assert repo.load(m).messages and all(x.status == "sent" for x in repo.load(m).messages)  # 送った連絡文は残る
+    blocks()
+    dropped = sorted(c.slots)[-1]
+    assert after(slots, drop=dropped) == undone
