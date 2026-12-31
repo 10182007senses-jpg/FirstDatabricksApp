@@ -801,9 +801,9 @@ def quickref_grid(rows: list[dict], c, locked: bool):
             return html.Td(body, rowSpan=2, style={**QR_CELL, "minWidth": 150})
         title, note = quickref.split_name(cell)
         body = html.Div([
-            # 授業名は1行にする(列のほうを広げる)。長すぎる名前だけ折り返す。色は「※午前のみ」「※午後のみ」だけに付ける
-            html.Div([html.Div(title, style={"width": "max-content", "maxWidth": f"{quickref.NAME_MAX_CHARS}em",
-                                             "margin": "0 auto"}), html.Div(note, style={
+            # 授業名は1行にする(列のほうを広げる)。長すぎる名前だけ、切りのいい所(wrap_name)で折り返す。
+            # 色は「※午前のみ」「※午後のみ」だけに付ける
+            html.Div([html.Div(quickref.wrap_name(title), style={"whiteSpace": "pre"}), html.Div(note, style={
                 "color": "#" + quickref.HALF_TEXT_COLOR[quickref.half_period(cell)]}) if note else None],
                 style={"paddingBottom": 4, "borderBottom": "1px solid #999"}),
             html.Div(cell.who, style={"paddingTop": 4, "fontSize": 11, "color": "#" + quickref.TEACHER_COLOR}),

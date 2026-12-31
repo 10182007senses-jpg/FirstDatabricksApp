@@ -644,9 +644,27 @@ def test_quickref_widens_column_for_long_course_name(repo):
               for row in ws.iter_rows() for c in row if c.value}
     # 18pt の全角1文字は 24px、列の幅1は約 7px
     assert widths["オリジナルの二足歩行ロボットを作る体験"] * 7 >= 19 * 24
-    assert 20 * 24 <= widths[over] * 7 < 25 * 24  # 幅は20文字ぶんで止める
+    assert widths["Webアプリ開発で"] * 7 < 25 * 24  # 切りのいい所で折り返し、幅は20文字ぶんを超えない
     assert max(d.height or 0 for d in ws.row_dimensions.values()) == 93  # 2行+「※午前のみ」が入る高さ
     assert widths["動画編集体験"] == quickref.COURSE_WIDTH
+
+
+def test_wrap_name_breaks_at_natural_places():
+    """長すぎる授業名だけを、言葉の途中を避けて折り返す。"""
+    from scheduler import quickref
+    for name, expected in {
+        "ゲームプログラミング体験": "ゲームプログラミング体験",
+        "オリジナルの二足歩行ロボットを作る体験": "オリジナルの二足歩行ロボットを作る体験",
+        "Webアプリ開発でオリジナルのホームページをつくろう": "Webアプリ開発で\nオリジナルのホームページをつくろう",
+        "Pythonを使用してじゃんけんゲームをつくろう！": "Pythonを使用して\nじゃんけんゲームをつくろう！",
+    }.items():
+        assert quickref.wrap_name(name) == expected
+    for name in ("あ" * 45, "ア" * 45, "A" * 90, "ー" * 45, "ゲームお仕事体験（Unreal Engine 5を使った3Dゲーム制作）",
+                 "Unityで3Dアクションゲームを作ってスマートフォンで遊べるようにしよう（初心者向け）", " ", ""):
+        wrapped = quickref.wrap_name(name)
+        assert wrapped.replace("\n", "").replace(" ", "") == name.replace(" ", "")  # 文字は変えない
+        if "ー" * 3 not in name:
+            assert all(quickref.em_width(x) <= quickref.NAME_MAX_CHARS for x in wrapped.split("\n"))
 
 
 def test_creator_day_max(repo):

@@ -106,10 +106,81 @@ COURSE_WIDTH = 55  # Excel の授業の列の幅(長い授業名があれば、�
 NAME_MAX_CHARS = 20  # 授業名は全角でこの文字数まで1行。これより長い名前は折り返す(画面と Excel)
 
 
+def em_width(text: str) -> float:
+    """文字の幅(全角1文字を1、半角を0.7とみなす)。"""
+    return sum(1 if unicodedata.east_asian_width(ch) in "WFA" else 0.7 for ch in text)
+
+
 def text_width(text: str, size: int) -> float:
     """太字で書いた1行が収まる Excel の列の幅。列の幅1は約7ピクセル、全角1文字は文字の大きさの4/3ピクセル。"""
-    em = sum(1 if unicodedata.east_asian_width(ch) in "WFA" else 0.7 for ch in text)
-    return em * size * 4 / 3 / 7 + 3  # 3 は左右の余白
+    return em_width(text) * size * 4 / 3 / 7 + 3  # 3 は左右の余白
+
+
+NO_LINE_START = "ーぁぃぅぇぉっゃゅょァィゥェォッャュョ々、。,.!?！？」』）)】〉》〜～・／/&＆＋+"
+NO_LINE_END = "「『（(【〈《"
+BAD_BREAK = 8.0  # 言葉の途中とみなす切れ目の点
+
+
+def _kind(ch: str) -> str:
+    name = unicodedata.name(ch, "")
+    for kind in ("HIRAGANA", "KATAKANA", "CJK"):
+        if name.startswith(kind):
+            return kind
+    return "WORD" if ch.isalnum() else "MARK"
+
+
+def _break_cost(text: str, i: int) -> float | None:
+    """text[:i] と text[i:] の間で折り返す点(小さいほど切りがいい)。折り返してはいけない所は None。"""
+    a, b = text[i - 1], text[i]
+    if b in NO_LINE_START or a in NO_LINE_END or b == " ":
+        return None
+    if a in " 　・／/、。！？!?&＆＋+」』）)】〉》〜～" or b in NO_LINE_END:
+        return 0.0
+    ka, kb = _kind(a), _kind(b)
+    if ka == "HIRAGANA":
+        if a in "おご" and kb != "HIRAGANA" and (i < 2 or _kind(text[i - 2]) != "HIRAGANA"):
+            return BAD_BREAK  # 「お仕事」「ご案内」
+        if a in "をで" or text[i - 2:i] == "して":
+            return 0.5
+        return 1.0 if kb != "HIRAGANA" else BAD_BREAK + 2
+    if kb == "HIRAGANA":
+        return BAD_BREAK  # 「ページ|を」「作|る」
+    return 3.0 if ka != kb else BAD_BREAK * 2  # 「ゲーム|制作」は切ってもよい。同じ種類の文字の途中は最後の手段
+
+
+def wrap_name(title: str) -> str:
+    """長すぎる授業名(NAME_MAX_CHARS 超え)に、切りのいい所で改行を入れる。短い名前は1行のまま返す。
+
+    言葉の切れ目(助詞のあと、文字の種類が変わる所、記号のあと)を選び、行の長さもなるべくそろえる。
+    画面と Excel の両方がこれを使うので、同じ場所で折り返す。
+    """
+    text = " ".join(title.split())
+    total = em_width(text)
+    if total <= NAME_MAX_CHARS:
+        return text
+    costs = {i: c for i in range(1, len(text)) if (c := _break_cost(text, i)) is not None}
+    fewest = math.ceil(total / NAME_MAX_CHARS)
+    found = []
+    for lines in (fewest, fewest + 1):  # 言葉の途中でしか切れないなら、1行増やしてもよい
+        ideal = total / lines
+        best: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}  # 終わりの位置 -> (点, 切った位置)
+        for n in range(1, lines + 1):
+            nxt: dict[int, tuple[float, tuple[int, ...]]] = {}
+            for end in ([len(text)] if n == lines else costs):
+                for start, (cost, cuts) in best.items():
+                    width = em_width(text[start:end].strip())
+                    if start < end and width <= NAME_MAX_CHARS:
+                        c = cost + abs(width - ideal) * 0.05 + costs.get(end, 0.0)
+                        if end not in nxt or c < nxt[end][0]:
+                            nxt[end] = (c, cuts + (end,))
+            best = nxt
+        if len(text) in best:
+            cost, cuts = best[len(text)]
+            found.append((cost + (lines - fewest) * 5, cuts))
+    if not found:
+        return text
+    cuts = min(found)[1]
+    return "\n".join(text[a:b].strip() for a, b in zip((0,) + cuts, cuts))
 
 
 @dataclass
@@ -184,7 +255,6 @@ def layout(assignments: list[Assignment], ctx: Context) -> tuple[int, list[DayBl
 def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     width, blocks = layout(assignments, ctx)
     colors = genre_colors(ctx)
-    name_max = text_width("あ" * NAME_MAX_CHARS, 18)  # 授業の列の幅の上限
     first, last = 5, 5 + width - 1  # E 列 = 5
     wb = Workbook()
     ws = wb.active
@@ -231,8 +301,9 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
             top = row + (i // width) * 2
             if cell is not None:
                 fill = PatternFill("solid", fgColor="FF" + cell_color(colors, cell))
-                name = put(top, col, cell.name, fill=fill)
                 title, note = split_name(cell)
+                title = wrap_name(title)
+                name = put(top, col, title, fill=fill)
                 if note:  # 「※午前のみ」「※午後のみ」の文字だけ色を変える
                     base = {"rFont": FONT, "sz": 18, "b": True}
                     name.value = CellRichText(
@@ -253,7 +324,7 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
         ws.merge_cells(start_row=row, start_column=rooms_col, end_row=row + 3, end_column=rooms_col)
         for k, h in enumerate((87.75, 36, 87.75, 36)):
             if k % 2 == 0:  # 折り返した授業名と「※午前のみ」が切れない高さにする(1行 約31)
-                lines = [math.ceil((text_width(title, 18) - 3) / (name_max - 3)) + bool(note)
+                lines = [len(wrap_name(title).split("\n")) + bool(note)
                          for title, note in (split_name(c) for c in b.cells[k // 2 * width:(k // 2 + 1) * width] if c)]
                 h = max([h] + [31 * n for n in lines])
             ws.row_dimensions[row + k].height = h
@@ -265,8 +336,9 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.column_dimensions["D"].width = 52.9
     for col in range(first, last + 1):
         cells = [b.cells[i] for b in blocks for i in range(col - first, len(b.cells), width) if b.cells[i]]
-        ws.column_dimensions[get_column_letter(col)].width = min(name_max, max(
-            [COURSE_WIDTH] + [text_width(split_name(c)[0], 18) for c in cells] + [text_width(c.who, 13) for c in cells]))
+        ws.column_dimensions[get_column_letter(col)].width = max(
+            [COURSE_WIDTH] + [text_width(line, 18) for c in cells for line in wrap_name(split_name(c)[0]).split("\n")]
+            + [text_width(c.who, 13) for c in cells])
     ws.column_dimensions[get_column_letter(extra)].width = 60
     ws.column_dimensions[get_column_letter(rooms_col)].width = 40
     # 色の凡例(表の下)
