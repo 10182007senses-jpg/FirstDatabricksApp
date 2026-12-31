@@ -128,15 +128,19 @@ class Settings:
     # 授業の数が多い系統(クリエイター)が偏らないよう、その日に優先する系統でなければ1日に入れる数の上限。0 = 上限なし
     creator_day_max: int = 5
 
-    # 教室のソフトの確認をお願いする月(カンマ区切り。空なら出さない)。入れ替えのある3月と8月
-    check_months: str = "3,8"
+    # 教室のソフトの確認をお願いする月。入れ替えのある3月と8月で固定(画面には出さない)
+    check_months: tuple[int, ...] = (3, 8)
 
     # 依頼メールのひな形(空なら messages.py の標準の文面)。{月} {先生名} {差出人} {日程} を差し込む
     mail_subject: str = ""
     mail_body: str = ""
+    unplaced_subject: str = ""  # 割り当てなしの先生あて
+    unplaced_body: str = ""
+    declined_subject: str = ""  # 対応日なしの先生あて
+    declined_body: str = ""
 
-    INT_FIELDS = ("stale_days", "reserve_rooms", "creator_day_max")
-    STR_FIELDS = ("mail_subject", "mail_body", "check_months")
+    # 画面で変えられるのは連絡文のひな形だけ。ほかは上の値で固定(保存も読み込みもしない)
+    STR_FIELDS = ("mail_subject", "mail_body", "unplaced_subject", "unplaced_body", "declined_subject", "declined_body")
 
 
 @dataclass

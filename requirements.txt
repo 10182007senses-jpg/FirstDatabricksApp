@@ -1,4 +1,6 @@
-# Dash は Databricks Apps にプリインストール済み(2.18.1)。追加で必要なものだけ書く
+# Dash は版を決めて入れる。書かないと Databricks Apps 側の新しい版(4系)になり、
+# dash-mantine-components 0.15 の一部(画面の上の段階の表示など)が出なくなる
+dash==2.18.1
 dash-mantine-components==0.15.3
 openpyxl>=3.1
 databricks-sql-connector>=3.3

@@ -70,3 +70,5 @@ body { background: #fafafa; }
 .card-more summary::-webkit-details-marker { display: none; }
 .card-more summary::before { content: "▸ "; }
 .card-more[open] summary::before { content: "▾ "; }
+/* マスターの一覧:行のどこでも押せる(row_open.js) */
+.row-open { cursor: pointer; }

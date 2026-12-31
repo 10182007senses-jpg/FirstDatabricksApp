@@ -283,10 +283,11 @@ def test_llm_output_that_drops_schedule_placeholder_is_rejected(repo):
 
 def test_settings_roundtrip(repo):
     s = repo.load_settings()
-    s.reserve_rooms, s.stale_days, s.mail_subject = 4, 99, "件名 {月}"
+    s.creator_day_max, s.reserve_rooms, s.mail_subject = 4, 9, "件名 {月}"
     repo.save_settings(s)
     loaded = repo.load_settings()
-    assert (loaded.reserve_rooms, loaded.stale_days, loaded.mail_subject) == (4, 99, "件名 {月}")
+    assert loaded.mail_subject == "件名 {月}"
+    assert (loaded.creator_day_max, loaded.reserve_rooms) == (5, 1)  # 画面から消した設定は保存も読み込みもしない
 
 
 def test_llm_uses_ai_gateway_for_uc_model_service(monkeypatch):

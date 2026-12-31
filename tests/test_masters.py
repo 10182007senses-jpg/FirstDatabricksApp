@@ -259,7 +259,7 @@ def test_load_masters_tool(tmp_path, monkeypatch):
 
 
 def test_software_check_alert(tmp_path, monkeypatch):
-    """3月と8月だけ出て、教室を確認するたびに減り、全部済むと消える。月は設定で変えられる。"""
+    """3月と8月だけ出て、教室を確認するたびに減り、全部済むと消える。"""
     monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "ui.db"))
     monkeypatch.delenv("DATABRICKS_WAREHOUSE_ID", raising=False)
     sys.modules.pop("app", None)
@@ -280,12 +280,3 @@ def test_software_check_alert(tmp_path, monkeypatch):
         assert shown(march)
         masters.save_room(repo, r, {**masters.room_detail(repo, r), "confirm": True})
     assert not shown(date(2027, 3, 31)) and shown(date(2027, 8, 1))  # 8月にはもう一度お願いする
-
-    s = repo.load_settings()
-    assert s.check_months == "3,8"
-    s.check_months = "4"
-    repo.save_settings(s)
-    assert shown(date(2027, 4, 1)) and not shown(date(2027, 8, 1))
-    s.check_months = ""
-    repo.save_settings(s)
-    assert repo.load_settings().check_months == "" and not any(shown(date(2027, m, 1)) for m in range(1, 13))

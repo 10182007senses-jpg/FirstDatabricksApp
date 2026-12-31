@@ -159,7 +159,7 @@ class _State:
 SEPARATE_PREFIXES = ("Myスクール",)
 
 
-# 1日に入れる数の上限(設定 creator_day_max)を付ける系統。授業の数が多く、案が偏りやすい
+# 1日に入れる数の上限(Settings.creator_day_max。5つで固定)を付ける系統。授業の数が多く、案が偏りやすい
 CAPPED_GENRES = ("クリエイター",)
 
 

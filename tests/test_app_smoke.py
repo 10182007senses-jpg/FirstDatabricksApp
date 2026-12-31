@@ -107,18 +107,14 @@ def test_plan_tab_names_rows_without_slot(app_module):
     assert "(開催枠なし)" in body
 
 
-def test_settings_store_only_changes_and_reset(app_module):
+def test_settings_store_only_changes(app_module):
     from scheduler.models import Settings
 
     repo = app_module.repo
-    s = Settings()
-    s.stale_days = 99
-    repo.save_settings(s)
-    assert [r["setting_key"] for r in repo.read("app_setting")] == ["stale_days"]  # 変えた項目だけ
+    repo.save_settings(Settings(mail_subject="お願い"))
+    assert [r["setting_key"] for r in repo.read("app_setting")] == ["mail_subject"]  # 変えた項目だけ
     body = str(app_module.render("settings", "2026", "12", 0)[0])
-    assert "変更済み" in body and "2026年12月のデータを消す" in body
-    repo.reset_settings()
-    assert repo.load_settings() == Settings()
+    assert "お願い" in body and "2026年12月のデータを消す" in body and "割り当ての作り方" not in body
 
 
 def test_availability_upload_callback_is_wired(app_module):
@@ -254,3 +250,104 @@ def test_reset_all_keeps_a_way_back_for_masters(app_module):
     assert mod.repo.read("course") == []
     masters.restore(mod.repo, masters.list_backups(mod.repo)[0]["backup_id"])
     assert len(mod.repo.read("course")) == n
+
+
+def test_mail_templates_for_every_kind(app_module):
+    """依頼・割り当てなし・対応日なしの文面を設定画面で直すと、次の下書きに使われる。"""
+    from scheduler import messages, sample_data, solver
+
+    mod, kinds = app_module, ["notice", "unplaced", "declined"]
+    sample_data.seed_masters(mod.repo)
+    sample_data.seed_month(mod.repo, "2026-12")
+    std = [messages.default_template(k) for k in kinds]
+    ids = [{"type": "mail-body", "kind": k} for k in kinds]
+
+    def save(bodies):
+        return str(mod.save_mail.__wrapped__(1, [t[0] for t in std], bodies, ids)[0])
+
+    assert "依頼" in save(["日程なし", std[1][1], std[2][1]])
+    assert "割り当てなし" in save([std[0][1], "{日程}", std[2][1]])
+    assert not mod.repo.read("app_setting")  # だめなときは何も保存しない
+    save([std[0][1], "{先生名}先生 {月}は組めませんでした {差出人}", "{先生名}先生 来月お願いします"])
+    assert {r["setting_key"] for r in mod.repo.read("app_setting")} == {"unplaced_body", "declined_body"}
+    assert "来月お願いします" in str(mod.render("settings", "2026", "12", 0)[0])
+
+    c = mod.repo.load("2026-12").ctx
+    plan = solver.generate(c)
+    out_id, no_id = sorted(c.teachers)[:2]
+    plan = [a for a in plan if a.teacher_id not in (out_id, no_id)]
+    slot = next(iter(c.slots))
+    c.availability = {(t, s) for t, s in c.availability if t not in (out_id, no_id)} | {(out_id, slot)}
+    c.respondents = set(c.respondents) | {out_id, no_id}
+    body = {m.teacher_id: m.body for m in messages.build_messages(plan, c, "竹内")}
+    assert body[out_id].endswith("先生 12月は組めませんでした 竹内") and body[no_id].endswith("先生 来月お願いします")
+
+
+def test_changing_prep_unconfirms(app_module):
+    """確定・連絡済のあとに準備の内容を変えて保存すると、確定が解除される。同じ内容の保存なら確定のまま。"""
+    from scheduler import manager, sample_data
+
+    mod, repo, m = app_module, app_module.repo, "2026-12"
+    sample_data.seed_masters(repo)
+    sample_data.seed_month(repo, m)
+    manager.create_plan(repo, m)
+    c = repo.load(m).ctx
+    days = sorted({s.day for s in c.slots.values()})
+    day_ids = [{"type": "event", "day": d.isoformat()} for d in days]
+    table = [{"day": s[:10], "period": "午前" if s[11:] == "AM" else "午後", "room_id": r, "reason": why}
+             for (r, s), why in c.room_blocks.items()]
+    av = sorted((t, s) for t in c.teachers for s in c.slots)
+
+    def slots(names=None, drop=None):
+        keys = sorted(c.slots)
+        return mod.save_slots.__wrapped__(
+            1, [k != drop for k in keys], [{"type": "slot", "key": k} for k in keys],
+            names or [c.event_name(d) if d in c.events else "" for d in days], day_ids,
+            [c.day_focus.get(d) for d in days], day_ids, "2026", "12")
+
+    def avail(flip=None):
+        return mod.save_availability.__wrapped__(
+            1, [((t, s) in c.availability) != ((t, s) == flip) for t, s in av],
+            [{"type": "av", "t": t, "s": s} for t, s in av], "2026", "12")
+
+    def blocks(rows=table, off=()):
+        return mod.save_blocks.__wrapped__(1, rows, list(off), "2026", "12")
+
+    def after(save, *args, contacted=False, **kw):
+        """確定(連絡済)にしてから保存し、(状態, 知らせに解除と書いてあるか) を返す。"""
+        assert manager.confirm(repo, m) == [] and repo.load(m).status == "confirmed"
+        if contacted:
+            manager.create_messages(repo, m, "竹内")
+            manager.mark_contacted(repo, m)
+        out = str(save(*args, **kw)[0])
+        status = repo.load(m).status
+        assert all(a.status == ("draft" if status == "draft" else "confirmed") for a in repo.load(m).assignments)
+        return status, "確定を解除しました" in out
+
+    same, undone = ("confirmed", False), ("draft", True)
+    assert [after(slots), after(avail), after(blocks)] == [same] * 3
+    assert "確定が解除されます" in str(mod.render("prep", "2026", "12", 0)[0])
+    assert after(slots, names=["新しいイベント"] * len(days)) == undone
+    assert "確定が解除されます" not in str(mod.render("prep", "2026", "12", 0)[0])
+    slots()  # 名前を戻す
+
+    # 使っていない先生・教室を変えて、割り当て自体は違反にならないようにする
+    used = {(a.teacher_id, a.slot_id) for a in repo.load(m).assignments}
+    free = next(p for p in av if p not in used)
+    assert after(avail, flip=free) == undone
+    avail()
+    rooms = {a.room_id for a in repo.load(m).assignments}
+    spare = next((r for r in c.rooms if r not in rooms), None)
+    busy = {(a.room_id, a.slot_id) for a in repo.load(m).assignments}
+    r, s = next((r, s) for r in c.rooms for s in sorted(c.slots) if (r, s) not in busy | set(c.room_blocks))
+    row = {"day": s[:10], "period": "午前" if s[11:] == "AM" else "午後", "room_id": r, "reason": "点検"}
+    assert after(blocks, table + [row]) == undone
+    blocks()
+    if spare:
+        assert after(blocks, off=[spare]) == undone
+        blocks()
+    assert after(blocks, table + [row], contacted=True) == undone
+    assert repo.load(m).messages and all(x.status == "sent" for x in repo.load(m).messages)  # 送った連絡文は残る
+    blocks()
+    dropped = sorted(c.slots)[-1]
+    assert after(slots, drop=dropped) == undone

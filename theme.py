@@ -23,6 +23,8 @@ THEME = {
     "defaultRadius": "md",
     "black": TEXT,
     "components": {
+        # 丸いと「どれか1つ」を選ぶ形に見えるので、四角にする
+        "Checkbox": {"defaultProps": {"radius": "xs"}},
         "Button": {"defaultProps": {"fw": 500}},
         "Paper": {"defaultProps": {"shadow": None}},
         "Badge": {"defaultProps": {"fw": 500}},

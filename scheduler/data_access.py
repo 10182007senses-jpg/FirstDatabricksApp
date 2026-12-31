@@ -212,22 +212,14 @@ class Repo:
         for row in self.read("app_setting"):
             if row["setting_key"] in Settings.STR_FIELDS:
                 setattr(s, row["setting_key"], row["setting_value"] or "")
-            elif row["setting_key"] in Settings.INT_FIELDS:
-                try:
-                    setattr(s, row["setting_key"], int(row["setting_value"]))
-                except (TypeError, ValueError):
-                    pass
         return s
 
     def save_settings(self, s: Settings) -> None:
         """初期値と違う項目だけ保存する(あとで初期値を見直したとき、変えていない項目には新しい初期値が効くように)。"""
         default = Settings()
         self.replace("app_setting", [
-            {"setting_key": k, "setting_value": str(getattr(s, k))} for k in Settings.INT_FIELDS + Settings.STR_FIELDS
+            {"setting_key": k, "setting_value": str(getattr(s, k))} for k in Settings.STR_FIELDS
             if getattr(s, k) != getattr(default, k)])
-
-    def reset_settings(self) -> None:
-        self.delete("app_setting")
 
     # ------------------------------------------------------------ AI エージェントの設定
 

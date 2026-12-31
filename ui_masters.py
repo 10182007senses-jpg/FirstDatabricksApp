@@ -1,6 +1,6 @@
 """マスターの画面。「授業」「講師」「教室」「優先度」の一覧と、1つ分をまとめて直す画面。「前の状態に戻す」もここ。
 
-4つとも作りは同じ:一覧の名前を押す → 1枚の画面が開く → 保存。違うところだけを EDITORS に書く。
+4つとも作りは同じ:一覧の行を押す → 1枚の画面が開く → 保存。違うところだけを EDITORS に書く。
 """
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ EDITORS = {
 
 
 def _label(text, tip):
-    return dmc.Group([text, info_tip(tip)], gap=4)
+    return dmc.Group([text, info_tip(tip)], gap=4) if tip else text
 
 
 # ---------------------------------------------------------------- 一覧
@@ -71,11 +71,10 @@ def _list(kind: str, heads: tuple[str, ...], rows: list[list], tip: str | None =
                                style={"height": "auto"})),
         *[dmc.TableTd(x) for x in cells],
         dmc.TableTd(dmc.Group([dmc.Badge(m, color="orange", variant="light", radius="sm") for m in marks], gap=4)),
-    ]) for (rid, name), *cells, marks in rows]
+    ], className="row-open") for (rid, name), *cells, marks in rows]
     return html.Div([
         dmc.Group([
-            dmc.Group([dmc.Text(f"{len(rows)}件。名前を押すと直せます", size="sm", c="dimmed"),
-                       info_tip(tip) if tip else None], gap=4),
+            info_tip("行を押すと直せます" + (f"。{tip}" if tip else "")),
             dmc.Button(f"{word}を追加", id={"type": f"{kind}-open", "id": ""}, size="sm", radius="md"),
         ], justify="space-between", my="sm"),
         dmc.Table([dmc.TableThead(dmc.TableTr([dmc.TableTh(t) for t in (*heads, "")])), dmc.TableTbody(body)],
@@ -140,8 +139,7 @@ def genre_list(repo: Repo, bundle):
         left = [i for i in c.courses if c.genre_of(i) == gid and i not in {x["id"] for x in items}]
         rows.append([(gid, g["name"]), line or "—", [f"順位なし {len(left)}件"] if left else []])
     return _list("genre", ("系統", "授業(優先する順)"), rows,
-                 "左の授業ほど先に入れます。「=」は同じ順位、★は重点授業(「授業」の画面で決めます)。"
-                 "順位のない授業は、その系統の最後になります。")
+                 "左の授業から先に入れます。「=」は同じ順位、★は重点授業です。")
 
 
 def tabs(repo: Repo, bundle):
@@ -178,7 +176,7 @@ def _text(kind, name, label, **kw):
     return dmc.TextInput(id=f"{kind}-{name}", label=label, size="sm", **kw)
 
 
-def _multi(kind, name, label, tip):
+def _multi(kind, name, label, tip=None):
     return dmc.MultiSelect(id=f"{kind}-{name}", label=_label(label, tip), data=[], value=[], searchable=True,
                            clearable=True, size="sm", nothingFoundMessage="見つかりません", comboboxProps=PORTAL)
 
@@ -194,18 +192,17 @@ def course_modal():
         _text("course", "name", "体験授業名", required=True),
         dmc.Group([_select("course-genre_id", "系統"),
                    dmc.NumberInput(id="course-capacity", label="定員目安", min=0, allowDecimal=False, size="sm")], grow=True),
-        _multi("course", "teachers", "担当の講師", "先に選んだ講師ほど優先します。順番を変えるときは、外して選び直します。"),
+        _multi("course", "teachers", "担当の講師", "先に選んだ人から入れます"),
         dmc.Group([
-            _multi("course", "main", "優先する教室", "先に選んだ教室から使います。教室を1つでも選ぶと、選んだ教室だけに入ります。"
-                                               "どこも選ばなければ、ソフトがそろう教室に入ります。"),
-            _multi("course", "backup", "予備の教室", "優先する教室が空いていないときに使います。"),
+            _multi("course", "main", "優先する教室", "選んだ順に使います。優先も予備も選ばなければ、ソフトがそろう教室に入ります。"),
+            _multi("course", "backup", "予備の教室"),
         ], grow=True, align="flex-start"),
-        _multi("course", "software", "必要なソフト", "ここで選んだソフトが全部入っている教室にだけ入ります。"),
-        _multi("course", "conflicts", "同時に入れない授業", "同じ時間には、この授業と一緒に開きません。"),
+        _multi("course", "software", "必要なソフト"),
+        _multi("course", "conflicts", "同時に入れない授業"),
         dmc.Group([
             dmc.Switch(id="course-key", size="sm", mt=24, label=_label(
-                "重点授業", "2週続けて空けないように、前に開いてから1週間たつと先に入れます。")),
-            _select("course-substitute", _label("入れられないときの代わりの授業", "重点授業のときだけ使います。")),
+                "重点授業", "前の開催から1週間たつと、先に入れます")),
+            _select("course-substitute", _label("入れられないときの代わりの授業", "重点授業だけで使います")),
         ], grow=True, align="flex-start"),
         dmc.Textarea(id="course-note", label="備考・準備事項", autosize=True, minRows=2, size="sm"),
     )
@@ -215,11 +212,10 @@ def teacher_modal():
     return _modal(
         "teacher",
         _text("teacher", "name", "名前", required=True),
-        _text("teacher", "email", _label("メールアドレス", "フォームの回答がどの講師のものかを見分けるのに使います。")),
-        _multi("teacher", "courses", "担当できる授業", "新しく選んだ授業では、優先順のいちばん下に入ります。"
-                                                 "順番は「授業」の画面で変えられます。"),
+        _text("teacher", "email", _label("メールアドレス", "フォームの回答と講師を合わせるのに使います")),
+        _multi("teacher", "courses", "担当できる授業", "講師の優先順は「授業」の画面で変えられます"),
         dmc.Switch(id="teacher-active", size="sm",
-                   label=_label("在籍中", "外すと、どの月の割り当てにも入りません。")),
+                   label=_label("在籍中", "外すと、割り当てに入りません")),
     )
 
 
@@ -228,14 +224,13 @@ def room_modal():
         "room",
         _text("room", "name", "教室名", required=True),
         dmc.Switch(id="room-usable", size="sm",
-                   label=_label("使う", "外すと、どの月の割り当てにも使いません(「① 準備」の「いつも使わない教室」と同じです)。")),
-        _multi("room", "software", "入っているソフト", "授業に必要なソフトが全部入っている教室にだけ、その授業が入ります。"),
+                   label=_label("使う", "外すと、割り当てに使いません")),
+        _multi("room", "software", "入っているソフト"),
         _text("room", "new_software", "一覧にないソフトを足す", placeholder="例:Blender、Unity"),
         dmc.Group([dmc.Checkbox(id="room-confirm", label="入っているソフトを今日確認した", size="sm"),
                    dmc.Text(id="room-confirmed", size="xs", c="dimmed")], gap="md"),
         dmc.Divider(),
-        _multi("room", "alternatives", "代わりの教室", "工事などで使えないとき、この教室の授業を入れてよい教室です。"
-                                                  "ここに選んだ教室は、代わりとしてだけ使います。"),
+        _multi("room", "alternatives", "代わりの教室", "この教室が使えないときだけ使います"),
         dmc.Group([_text("room", "alt_until", "代わりに使う期限", placeholder="2027-02-28"), _text("room", "alt_note", "メモ")], grow=True),
     )
 
@@ -243,8 +238,7 @@ def room_modal():
 def genre_modal():
     return _modal(
         "genre",
-        _text("genre", "name", _label("系統名", "「クリエイター」は1日に入れる数の上限に、名前を使っています。"
-                                             "名前を変えると、上限と早見表の色が変わります。")),
+        _text("genre", "name", _label("系統名", "変えると早見表の色が変わります。「クリエイター」は1日5つまでの上限も外れます。")),
         dmc.Text("授業(上ほど先に入れます)", size="sm", fw=500),
         dcc.Store(id="genre-items"),
         html.Div(id="genre-rows"),
