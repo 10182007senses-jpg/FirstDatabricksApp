@@ -29,9 +29,8 @@ FONT = "メイリオ"
 EVENT_FILL = PatternFill("solid", fgColor="FFA2ECD5")
 COURSE_FILL = PatternFill("solid", fgColor="FFFED582")
 # 系統(分野)ごとの色(広報の先生の指定: IT・ロボットは青、ゲームはオレンジ、esports は緑、クリエイターはピンク)。
-# 黒い文字が読める淡い色。午前のみ・午後のみの授業は、さらに薄い色にして見分ける。決まった名前以外は順に割り当てる
+# 黒い文字が読める淡い色。午前のみ・午後のみの授業も同じ色(「※午前のみ」の文字で見分ける)。決まった名前以外は順に割り当てる
 GENRE_COLORS = {"IT": "BDD7EE", "ロボット": "BDD7EE", "ゲーム": "F8CBAD", "esports": "C6EFCE", "クリエイター": "F8C8DC"}
-HALF_COLORS = {"BDD7EE": "E3EEF9", "F8CBAD": "FCE7DA", "C6EFCE": "E6F7E9", "F8C8DC": "FCE6EF"}
 # 凡例でまとめて見せる系統
 LEGEND_GROUPS = {"IT": "IT・ロボット", "ロボット": "IT・ロボット"}
 EXTRA_COLORS = ["FFF2CC", "D9F2F2", "EDEDED"]
@@ -51,9 +50,8 @@ def genre_colors(ctx: Context) -> dict[str | None, str]:
 
 
 def cell_color(colors: dict, cell: "Cell") -> str:
-    """授業のマスの色。午前のみ・午後のみは薄い色。"""
-    base = colors.get(cell.genre_id, NO_GENRE_COLOR)
-    return base if len(cell.periods) == 2 else HALF_COLORS.get(base, base)
+    """授業のマスの色(系統の色)。"""
+    return colors.get(cell.genre_id, NO_GENRE_COLOR)
 
 
 def half_period(cell: "Cell") -> str | None:
@@ -331,8 +329,6 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     put(row + 1, 2, "色の見方", size=14, border=None)
     for k, (label, color) in enumerate(legend(ctx)):
         put(row + 1, first + k, label, size=14, fill=PatternFill("solid", fgColor="FF" + color))
-    note = put(row + 2, first, "薄い色のマスは、午前のみ(※が赤字)か午後のみ(※が紫字)", size=12, border=None)
-    note.font = Font(name=FONT, size=12)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

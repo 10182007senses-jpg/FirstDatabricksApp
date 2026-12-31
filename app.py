@@ -884,8 +884,7 @@ def quickref_grid(rows: list[dict], c, locked: bool):
         ]
     legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
         dmc.Badge(label, radius="sm", variant="outline", color="gray", style={"background": "#" + color, "color": "#333"})
-        for label, color in quickref.legend(c)] + [
-        info_tip("薄い色は、午前だけ(赤い※)か午後だけ(紫の※)の授業")], gap=6, mt="xs")
+        for label, color in quickref.legend(c)], gap=6, mt="xs")
     outside = [r for r in rows if r["slot_id"] not in c.slots]
     stale = alert("開催枠から外れた割り当てがあります(早見表には出ません):" + "、".join(
         f"(開催枠なし){r['slot_id'][5:7].lstrip('0')}/{r['slot_id'][8:10].lstrip('0')} "

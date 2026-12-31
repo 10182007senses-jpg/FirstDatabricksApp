@@ -621,8 +621,11 @@ def test_quickref_colors_only_half_day_note(repo):
         cell = quickref.day_courses([a], ctx)[by_period[period].day][0]
         assert quickref.split_name(cell) == (ctx.course_name(course), note)
         ws = load_workbook(io.BytesIO(quickref.build_quickref([a], ctx)), rich_text=True).active
-        rich = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, CellRichText)]
+        hits = [c for row in ws.iter_rows() for c in row if isinstance(c.value, CellRichText)]
+        rich = [c.value for c in hits]
         assert len(rich) == 1
+        genre_color = quickref.genre_colors(ctx)[ctx.genre_of(course)]  # 背景は、午前・午後の両方ある授業と同じ系統の色
+        assert hits[0].fill.fgColor.rgb == "FF" + genre_color
         title, mark = rich[0]
         assert title.text.strip() == ctx.course_name(course) and title.font.color is None
         assert mark.text == note and mark.font.color.rgb == "FF" + quickref.HALF_TEXT_COLOR[period]
