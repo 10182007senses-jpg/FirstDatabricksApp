@@ -107,18 +107,14 @@ def test_plan_tab_names_rows_without_slot(app_module):
     assert "(開催枠なし)" in body
 
 
-def test_settings_store_only_changes_and_reset(app_module):
+def test_settings_store_only_changes(app_module):
     from scheduler.models import Settings
 
     repo = app_module.repo
-    s = Settings()
-    s.creator_day_max = 99
-    repo.save_settings(s)
-    assert [r["setting_key"] for r in repo.read("app_setting")] == ["creator_day_max"]  # 変えた項目だけ
+    repo.save_settings(Settings(mail_subject="お願い"))
+    assert [r["setting_key"] for r in repo.read("app_setting")] == ["mail_subject"]  # 変えた項目だけ
     body = str(app_module.render("settings", "2026", "12", 0)[0])
-    assert "変更済み" in body and "2026年12月のデータを消す" in body
-    repo.reset_settings()
-    assert repo.load_settings() == Settings()
+    assert "お願い" in body and "2026年12月のデータを消す" in body and "割り当ての作り方" not in body
 
 
 def test_availability_upload_callback_is_wired(app_module):
@@ -285,16 +281,6 @@ def test_mail_templates_for_every_kind(app_module):
     c.respondents = set(c.respondents) | {out_id, no_id}
     body = {m.teacher_id: m.body for m in messages.build_messages(plan, c, "竹内")}
     assert body[out_id].endswith("先生 12月は組めませんでした 竹内") and body[no_id].endswith("先生 来月お願いします")
-
-
-def test_setting_is_dirty_only_when_changed(app_module):
-    """画面を作り直しただけでは「保存していない変更」にしない(項目が1つでも)。"""
-    from dash.exceptions import PreventUpdate
-
-    ids = [{"type": "setting", "key": "creator_day_max"}]
-    with pytest.raises(PreventUpdate):
-        app_module.mark_setting_dirty([5], ids)
-    assert app_module.mark_setting_dirty([6], ids) is True and app_module.mark_setting_dirty([""], ids) is True
 
 
 def test_changing_prep_unconfirms(app_module):

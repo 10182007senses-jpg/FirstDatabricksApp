@@ -139,7 +139,7 @@ class Settings:
     declined_subject: str = ""  # 対応日なしの先生あて
     declined_body: str = ""
 
-    INT_FIELDS = ("creator_day_max",)  # 画面で変えられるものだけ保存する
+    # 画面で変えられるのは連絡文のひな形だけ。ほかは上の値で固定(保存も読み込みもしない)
     STR_FIELDS = ("mail_subject", "mail_body", "unplaced_subject", "unplaced_body", "declined_subject", "declined_body")
 
 

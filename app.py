@@ -23,7 +23,7 @@ from dash.exceptions import PreventUpdate
 
 from scheduler import llm, manager, masters, messages, models, quickref, rules, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
-from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
+from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, slot_id_of
 from scheduler.solver import new_id
 import ui_chat
 import ui_masters
@@ -369,16 +369,6 @@ for _input in [
     Input("blocks-table", "data_timestamp"),
 ]:
     app.callback(Output("dirty", "data", allow_duplicate=True), _input, prevent_initial_call=True)(_mark_dirty)
-
-
-@app.callback(Output("dirty", "data", allow_duplicate=True), Input({"type": "setting", "key": ALL}, "value"),
-              State({"type": "setting", "key": ALL}, "id"), prevent_initial_call=True)
-def mark_setting_dirty(values, ids):
-    """設定は1項目だけなので、届いた数では画面の作り直しと見分けられない。保存してある値と比べる。"""
-    saved = repo.load_settings()
-    if all(v == getattr(saved, i["key"]) for v, i in zip(values, ids)):
-        raise PreventUpdate
-    return True
 
 
 @app.callback(Output("dirty-badge", "children"), Output("year", "disabled"), Output("month", "disabled"),
@@ -1245,10 +1235,6 @@ def seed_demo(_, year, month):
 
 # ================================================================ 設定
 
-SETTING_LABELS = [
-    ("creator_day_max", "クリエイターの授業を1日に入れる上限",
-     "その日に優先する系統がクリエイターでないときだけ。0 にすると上限なし"),
-]
 # 連絡文のひな形: 種類 -> 誰あてか
 MAIL_KINDS = {"notice": "割り当てのある先生", "unplaced": "回答したが、割り当てが入らなかった先生",
               "declined": "回答したが、来られる日がなかった先生"}
@@ -1256,26 +1242,6 @@ MAIL_KINDS = {"notice": "割り当てのある先生", "unplaced": "回答した
 
 def settings_tab(bundle):
     s = bundle.ctx.settings
-    default = Settings()
-
-    def label_of(key, label, hint):
-        changed = getattr(s, key) != getattr(default, key)
-        texts = [dmc.Group([dmc.Text(label, size="sm"), info_tip(hint) if hint else None,
-                            dmc.Badge(f"変更済み(初期値 {getattr(default, key)})", color="orange", variant="light",
-                                      size="sm") if changed else None], gap="xs")]
-        return dmc.Stack(texts, gap=0, style={"flex": 1})
-
-    rows = [
-        dmc.Group([
-            label_of(key, label, hint),
-            dmc.NumberInput(id={"type": "setting", "key": key}, min=0, step=1, value=getattr(s, key),
-                            size="sm", w=120, allowDecimal=False),
-        ], justify="space-between", py=6, style={"borderBottom": f"1px solid {BORDER}"})
-        for key, label, hint in SETTING_LABELS
-    ]
-    reset = dcc.ConfirmDialogProvider(
-        dmc.Button("すべて初期値に戻す", variant="default", size="sm", radius="md"), id="settings-reset",
-        message="設定(メールのひな形も)をすべて初期値に戻します。保存していた値は消えます。よろしいですか?")
 
     def panel(kind, who):
         subject, body = (getattr(s, k) or text for k, text in
@@ -1301,12 +1267,6 @@ def settings_tab(bundle):
         dmc.Group([button("ひな形を保存", "mail-save", primary=True)]),
     ], gap="sm", maw=760)
     return html.Div([
-        section(
-            "割り当ての作り方の設定",
-            dmc.Stack(rows, gap=0, maw=640),
-            dmc.Group([button("設定を保存", "settings-save", primary=True), reset], gap="xs", mt="md"),
-            hint="1枠には、第一校舎の使える教室が埋まるまで授業を入れます(授業の数は決めません)。",
-        ),
         section("連絡文のひな形", mail,
                 hint="「③ 連絡文」で作るメールの文面です。ここで直すと次に下書きを作るときから使います。"),
         danger_zone(bundle),
@@ -1346,20 +1306,6 @@ def default_mail(n):
     return messages.default_template(ctx.triggered_id["kind"])
 
 
-@app.callback(*NOTICE, Input("settings-save", "n_clicks"),
-              State({"type": "setting", "key": ALL}, "value"), State({"type": "setting", "key": ALL}, "id"),
-              prevent_initial_call=True)
-@action
-def save_settings(_, values, ids):
-    s = repo.load_settings()
-    for value, i in zip(values, ids):
-        if value in (None, "") or int(value) < 0:
-            return alert("空欄または負の値があります。0以上の整数を入れてください。", "danger"), dash.no_update
-        setattr(s, i["key"], int(value))
-    repo.save_settings(s)
-    return done("設定を保存しました。")
-
-
 def danger_zone(bundle):
     """入れたデータを消す。押すと確認が出て、「OK」を押すまで何も消えない。"""
     label = f"{int(bundle.month[:4])}年{int(bundle.month[5:])}月"
@@ -1395,13 +1341,6 @@ def reset_all(_):
     masters.backup(repo, "すべてのデータを消す前")
     repo.reset_all()
     return done("すべてのデータを消しました。マスターは「前の状態に戻す」で戻せます。")
-
-
-@app.callback(*NOTICE, Input("settings-reset", "submit_n_clicks"), prevent_initial_call=True)
-@action
-def reset_settings(_):
-    repo.reset_settings()
-    return done("設定をすべて初期値に戻しました。次に案を作るときから反映されます。")
 
 
 if __name__ == "__main__":
