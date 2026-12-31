@@ -5,7 +5,7 @@
 - 1日 = 4行のかたまり。B列 日付、C列 曜日、D列 イベント名・時間帯・集合時間
 - E列から: 1列に体験授業を2つ(上下)。各授業は「授業名」の行と「講師名 教室」の行
 - 午前か午後の片方だけの授業には「※午前のみ」「※午後のみ」を付ける
-- 表の右に「その日に空いている講師」の列(先生が名前を見て差し替えられるように)
+- 空いている講師・空き教室は画面の早見表にだけ出し、Excel には書かない
 - 授業のマスは系統(分野)ごとに色分けし、表の下に色の見方を付ける
 """
 from __future__ import annotations
@@ -280,10 +280,6 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.merge_cells(start_row=3, start_column=2, end_row=3, end_column=4)
     put(3, first, "1日最大2つ　選べる体験授業", size=26)
     ws.merge_cells(start_row=3, start_column=first, end_row=3, end_column=last)
-    extra = last + 1  # その日に空いている講師の列
-    put(3, extra, "その日に空いている講師", size=18)
-    rooms_col = extra + 1  # 空き教室の列
-    put(3, rooms_col, "空き教室\n(lab・第三校舎を除く)", size=16)
     ws.row_dimensions[3].height = 69
 
     row = 4
@@ -314,14 +310,6 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
             else:
                 put(top, col, None)
                 put(top + 1, col, None)
-        cand = put(row, extra, "\n".join(label for _, label in b.free) or None, size=12)
-        cand.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-        cand.font = Font(name=FONT, size=12)
-        ws.merge_cells(start_row=row, start_column=extra, end_row=row + 3, end_column=extra)
-        fr = put(row, rooms_col, b.free_rooms or None, size=12)
-        fr.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-        fr.font = Font(name=FONT, size=12)
-        ws.merge_cells(start_row=row, start_column=rooms_col, end_row=row + 3, end_column=rooms_col)
         for k, h in enumerate((87.75, 36, 87.75, 36)):
             if k % 2 == 0:  # 折り返した授業名と「※午前のみ」が切れない高さにする(1行 約31)
                 lines = [len(wrap_name(title).split("\n")) + bool(note)
@@ -339,8 +327,6 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
         ws.column_dimensions[get_column_letter(col)].width = max(
             [COURSE_WIDTH] + [text_width(line, 18) for c in cells for line in wrap_name(split_name(c)[0]).split("\n")]
             + [text_width(c.who, 13) for c in cells])
-    ws.column_dimensions[get_column_letter(extra)].width = 60
-    ws.column_dimensions[get_column_letter(rooms_col)].width = 40
     # 色の凡例(表の下)
     put(row + 1, 2, "色の見方", size=14, border=None)
     for k, (label, color) in enumerate(legend(ctx)):

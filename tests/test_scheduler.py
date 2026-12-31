@@ -392,7 +392,7 @@ def test_plan_by_priority_keeps_must_rules(repo):
 
 
 def test_free_teachers_are_listed_right_of_the_table(repo):
-    """出力する割り当て表の右に、その日に空いている講師の名前を書く(片方の枠だけなら印を付ける)。"""
+    """CSV の右に、その日に空いている講師の名前を書く(片方の枠だけなら印を付ける)。早見表 Excel には書かない。"""
     from io import BytesIO
 
     from openpyxl import load_workbook
@@ -409,7 +409,9 @@ def test_free_teachers_are_listed_right_of_the_table(repo):
     assert head.endswith(",その日に空いている講師") and row.endswith(",小川(午後)、工藤(午後)、木村(午前)、青木")
     ws = load_workbook(BytesIO(quickref.build_quickref([a], ctx))).active
     cells = [str(c.value) for r in ws.iter_rows() for c in r if c.value]
-    assert "その日に空いている講師" in cells and "小川(午後)\n工藤(午後)\n木村(午前)\n青木" in cells
+    assert not any(word in c for c in cells for word in ("空いている講師", "空き教室", "小川", "工藤", "木村", "青木"))
+    width, _ = quickref.layout([a], ctx)
+    assert ws.max_column == 4 + width  # 授業の列で終わり、右に空の列や枠が残らない
 
 
 def test_carried_courses_one_per_genre(repo):
@@ -585,7 +587,7 @@ def test_my_school_in_afternoon_is_warned(repo):
 
 
 def test_quickref_month_title_free_rooms_and_colors(repo):
-    """早見表: 1行目に「◯月」、空き教室の列(lab・第三校舎を除く)、IT とロボットは同じ色。"""
+    """早見表: 1行目に「◯月」、画面に出す空き教室(lab・第三校舎を除く)、IT とロボットは同じ色。"""
     import io
     from openpyxl import load_workbook
     from scheduler import quickref
