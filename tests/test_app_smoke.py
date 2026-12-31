@@ -174,3 +174,38 @@ def test_every_button_has_callback():
     deps = str(app.app.callback_map)
     for bid in ("plan-create", "plan-save", "plan-confirm", "plan-unconfirm", "msg-create"):
         assert f"'{bid}'" in deps or f'"{bid}"' in deps or bid in deps, bid
+
+
+def test_plan_tab_shows_only_what_is_needed(app_module):
+    """② 割り当て案は、件数・満たせていないルール・組めなかった理由を出さない。違反があるときだけ理由を出す。"""
+    from dataclasses import replace
+
+    from scheduler import manager, rules, sample_data
+
+    mod, month = app_module, "2026-12"
+    sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
+    sample_data.seed_month(mod.repo, month)
+    manager.create_plan(mod.repo, month)
+    removed = ("なるべく守るルール", "確認してほしいこと", "組めなかった理由", "先生の手修正")
+
+    def body():
+        return str(mod.render("plan", "2026", "12", 0)[0])
+
+    b = mod.repo.load(month)
+    left_out = b.assignments[0].teacher_id  # 1人を割り当てから外し、前なら理由の一覧が出ていた状態にする
+    mod.repo.save_assignments(month, [x for x in b.assignments if x.teacher_id != left_out])
+    b = mod.repo.load(month)
+    rv = manager.review(b.assignments, b.ctx)
+    assert rv.unplaced and rv.should and not rv.must
+    assert not [w for w in removed + ("必ず守るルールの違反", "確定済みです") if w in body()]
+
+    mod.repo.set_status(month, "confirmed")
+    assert "確定済みです" in body() and not [w for w in removed if w in body()]
+
+    mod.repo.set_status(month, "draft")
+    a = b.assignments[0]
+    other = next(x for x in b.assignments if x.slot_id == a.slot_id and x.room_id != a.room_id)
+    broken = [replace(x, room_id=a.room_id) if x is other else x for x in b.assignments]  # 同じ教室に2つ
+    mod.repo.save_assignments(month, broken)
+    found = rules.check_must(broken, b.ctx)
+    assert found and "必ず守るルールの違反" in body() and found[0].message in body()

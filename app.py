@@ -166,14 +166,6 @@ def upload_button(component_id, label, accept=".csv"):
                       id=component_id, accept=accept, style={"display": "inline-block"})
 
 
-def stat(label, n, warn=False):
-    color = "orange" if warn and n else "dark"
-    return dmc.Paper([
-        dmc.Text(label, size="xs", c="dimmed"),
-        dmc.Text(str(n), fw=600, size="xl", c=color),
-    ], withBorder=True, radius="md", px="md", py="sm", style={"minWidth": 150})
-
-
 # ================================================================ 全体のレイアウト
 
 STEPS = [("prep", "① 準備"), ("plan", "② 割り当て案"), ("msg", "③ 連絡文"), ("master", "マスター"),
@@ -691,16 +683,13 @@ def save_blocks(_, data, year, month):
 
 # ================================================================ ② 割り当て案
 
-FINDING_STYLE = {"must": ("orange", "filled"), "should": ("yellow", "light"), "warning": ("gray", "light")}
-
-
-def findings_block(title, findings, kind):
+def violations_block(findings):
+    """必ず守るルールの違反。あるときだけ出す(違反があると確定できないので、その理由を見せる)。"""
     if not findings:
         return None
-    color, variant = FINDING_STYLE[kind]
     return dmc.Paper([
-        dmc.Text(title, fw=600, size="sm", mb="xs"),
-        dmc.Stack([dmc.Group([dmc.Badge(f.rule, color=color, variant=variant, radius="sm", w=56),
+        dmc.Text("必ず守るルールの違反 — 直すまで確定できません", fw=600, size="sm", mb="xs"),
+        dmc.Stack([dmc.Group([dmc.Badge(f.rule, color="orange", variant="filled", radius="sm", w=56),
                               dmc.Text(f.message, size="sm", style={"flex": 1})], gap="sm", wrap="nowrap",
                              align="flex-start")
                    for f in findings], gap=6),
@@ -717,15 +706,14 @@ def plan_tab(bundle):
             return check
     else:
         check = None
-    rv = manager.review(bundle.assignments, c)
-    flagged = {aid for f in rv.must for aid in f.assignment_ids}
+    must = rules.check_must(bundle.assignments, c)
 
     buttons = dmc.Group([
         button("割り当て案を作り直す" if bundle.assignments else "割り当て案を作る", "plan-create", primary=True,
                disabled=locked),
         button("確定を解除", "plan-unconfirm") if locked
         else dmc.Button("この内容で確定する", id="plan-confirm", color="teal", size="sm", radius="md",
-                        disabled=bool(rv.must) or not bundle.assignments),
+                        disabled=bool(must) or not bundle.assignments),
         button("CSVで保存", "plan-export", disabled=not bundle.assignments),
         button("早見表(Excel)で保存", "plan-quickref", disabled=not bundle.assignments),
     ], gap="xs", mb="md")
@@ -744,25 +732,13 @@ def plan_tab(bundle):
         edit_row,
     ])
 
-    if not bundle.assignments:  # 案がないうちは、件数や未充足の一覧は出さない
+    if not bundle.assignments:  # 案がないうちは、表は出さない
         return html.Div([check, buttons])
     return html.Div([
         check,
         buttons,
-        dmc.Group([
-            stat("割り当て", len(bundle.assignments)),
-            stat("必ず守るルールの違反", len(rv.must), warn=True),
-            stat("なるべく守るルールの未充足", len(rv.should), warn=True),
-            stat("確認してほしいこと", len(rv.warnings), warn=True),
-            stat("先生の手修正(累計)", repo.count_changes(bundle.month)),
-        ], gap="sm", mb="md"),
         alert("確定済みです。直す場合は「確定を解除」を押してください。", "success") if locked else None,
-        findings_block("必ず守るルール(Must)の違反 — 解消するまで確定できません", rv.must, "must"),
-        findings_block("なるべく守るルール(Should)で満たせていないもの", rv.should, "should"),
-        findings_block("確認してほしいこと", rv.warnings, "warning"),
-        dmc.Paper([dmc.Text("組めなかった理由", fw=600, size="sm", mb="xs"),
-                   dmc.List([dmc.ListItem(dmc.Text(n, size="sm")) for n in rv.unplaced], size="sm")],
-                  withBorder=True, radius="md", p="md", mb="sm") if rv.unplaced and bundle.assignments else None,
+        violations_block(must),
         section("割り当て表(早見表)", views,
                 hint="出力する早見表と同じ形です。授業のマスを押すと、授業・講師・教室・時間帯を直したり消したりできます。"
                      "空いているマスや右の講師名を押すと、その日に授業を足せます。"
