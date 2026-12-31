@@ -113,7 +113,7 @@ tests/                     テスト
 Databricks がなくても、SQLite で動きを確かめられます。
 
 ```bash
-pip install dash==2.18.1 -r requirements.txt pytest
+pip install -r requirements.txt pytest
 ```
 
 ```bash
