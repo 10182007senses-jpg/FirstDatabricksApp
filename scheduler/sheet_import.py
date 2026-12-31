@@ -214,6 +214,9 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
         if t["teacher_id"] not in teachers:
             teachers[t["teacher_id"]] = {**t, "active": False}
 
+    for rows in (rooms, courses.values(), teachers.values()):  # 画面にもシートの順で並べる
+        for i, r in enumerate(rows):
+            r["sort_order"] = i
     result.tables = {
         "room": rooms,
         "software": [{"software_id": k, "name": v} for k, v in sorted(software.items(), key=lambda x: x[1])],

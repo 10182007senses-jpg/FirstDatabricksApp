@@ -175,7 +175,7 @@ def test_old_tables_get_new_columns(tmp_path):
     con.close()
     r = Repo(SqliteBackend(str(path)))
     r.init_schema()
-    assert r.read("teacher") == [{"teacher_id": "t1", "name": "青木", "active": True, "email": None}]
+    assert r.read("teacher") == [{"teacher_id": "t1", "name": "青木", "active": True, "email": None, "sort_order": None}]
 
 
 def test_import_masters_from_sheet_raw(repo):

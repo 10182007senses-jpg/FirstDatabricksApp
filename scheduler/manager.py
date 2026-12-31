@@ -12,7 +12,7 @@ from datetime import date, datetime
 
 import json
 
-from . import llm, messages, reasons, rules, sheet_import, solver
+from . import llm, masters, messages, reasons, rules, sheet_import, solver
 from .data_access import Repo, month_range
 from .models import LABEL_PERIOD, PERIOD_LABEL, Assignment, Context, slot_id_of
 
@@ -425,7 +425,10 @@ def import_masters_from_book(repo: Repo, book: dict[str, list[list]]) -> tuple[d
     room_rows = sheet_import.pick_sheet(book, sheet_import.ROOM_SHEET)
     if course_rows is None or room_rows is None:
         raise ValueError("「体験授業一覧」と「教室」のシートが見つかりません。調整共有シートを選んでください")
-    return import_masters(repo, course_rows, room_rows, sheet_import.pick_sheet(book, sheet_import.PRIORITY_SHEET))
+    masters.backup(repo, "シートを取り込む前")
+    out = import_masters(repo, course_rows, room_rows, sheet_import.pick_sheet(book, sheet_import.PRIORITY_SHEET))
+    masters.backup(repo, "シートを取り込んだとき", initial=True)
+    return out
 
 
 def import_masters_from_sheet_raw(repo: Repo) -> tuple[dict[str, int], list[str]]:

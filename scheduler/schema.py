@@ -21,13 +21,14 @@ ER 図からの追加:
 from __future__ import annotations
 
 TABLES: dict[str, list[tuple[str, str]]] = {
-    # ---- マスター(あまり変わらないデータ)
-    "teacher": [("teacher_id", "STRING"), ("name", "STRING"), ("active", "BOOLEAN"), ("email", "STRING")],
+    # ---- マスター(あまり変わらないデータ)。sort_order は画面に並べる順
+    "teacher": [("teacher_id", "STRING"), ("name", "STRING"), ("active", "BOOLEAN"), ("email", "STRING"),
+                ("sort_order", "INT")],
     "genre": [("genre_id", "STRING"), ("name", "STRING"), ("r5_target", "BOOLEAN")],
     "genre_substitute": [("genre_id", "STRING"), ("substitute_genre_id", "STRING")],
     "course": [
         ("course_id", "STRING"), ("name", "STRING"), ("genre_id", "STRING"),
-        ("capacity", "INT"), ("note", "STRING"),
+        ("capacity", "INT"), ("note", "STRING"), ("sort_order", "INT"),
     ],
     "teacher_course": [("teacher_id", "STRING"), ("course_id", "STRING")],
     # 優先度。rank は 1 がいちばん優先
@@ -42,7 +43,8 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     "software": [("software_id", "STRING"), ("name", "STRING")],
     "course_software": [("course_id", "STRING"), ("software_id", "STRING")],
     # only_listed: 体験授業一覧で優先・予備に書かれた授業だけに使う教室(lab1 は機械工作だけ、502・503 は esports など)
-    "room": [("room_id", "STRING"), ("name", "STRING"), ("usable", "BOOLEAN"), ("only_listed", "BOOLEAN")],
+    "room": [("room_id", "STRING"), ("name", "STRING"), ("usable", "BOOLEAN"), ("only_listed", "BOOLEAN"),
+             ("sort_order", "INT")],
     # priority: main / backup。sort_order: 体験授業一覧に書かれた順(優先教室が複数あるとき、先に書かれた教室から使う)
     "course_room": [("course_id", "STRING"), ("room_id", "STRING"), ("priority", "STRING"), ("sort_order", "INT")],
     "room_alternative": [
@@ -79,6 +81,9 @@ TABLES: dict[str, list[tuple[str, str]]] = {
     "week_target": [
         ("adjustment_id", "STRING"), ("week_key", "STRING"), ("genre_id", "STRING"), ("target_count", "INT"),
     ],
+    # マスターの控え(前の状態に戻すため)。initial は「最初の状態」の1件
+    "master_backup": [("backup_id", "STRING"), ("saved_at", "STRING"), ("label", "STRING"),
+                      ("initial", "BOOLEAN"), ("data_json", "STRING")],
     "app_setting": [("setting_key", "STRING"), ("setting_value", "STRING")],
     "availability_raw": [
         ("received_at", "STRING"), ("teacher_name", "STRING"), ("day", "DATE"), ("period", "STRING"),

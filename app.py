@@ -21,11 +21,12 @@ import dash_mantine_components as dmc
 from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import llm, manager, messages, models, quickref, rules, sample_data, sheet_import, solver
+from scheduler import llm, manager, masters, messages, models, quickref, rules, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, Settings, slot_id_of
 from scheduler.solver import new_id
 import ui_chat
+import ui_masters
 from theme import ACCENT, BORDER, MUTED, TABLE_STYLE, THEME
 from ui_icons import info_tip
 
@@ -208,6 +209,8 @@ def layout():
             html.Div(id="unload-guard", style={"display": "none"}),
             dcc.Download(id="download"),
             qr_modal(),
+            ui_masters.course_modal(),
+            ui_masters.restore_modal(),
             dmc.Modal(id="leave-modal", title="保存していない変更があります", centered=True, radius="md", children=[
                 dmc.Text("このまま移ると、直した内容は消えます。先に保存ボタンを押してください。", size="sm"),
                 dmc.Group([
@@ -240,6 +243,7 @@ def layout():
 
 app.layout = layout
 ui_chat.register(app, repo, month_key, llm_client)
+ui_masters.register(app, repo, done)
 
 
 @app.callback(
@@ -686,6 +690,7 @@ def save_rooms_off(off: set[str]) -> None:
         raise ValueError("すべての教室を「いつも使わない」にはできません。使う教室を1つは残してください")
     new = [{**r, "usable": r["room_id"] not in off} for r in rows]
     if any((a["usable"] is not False) != b["usable"] for a, b in zip(rows, new)):
+        masters.backup(repo, "いつも使わない教室を変える前")
         repo.replace("room", new)
 
 
@@ -1234,7 +1239,10 @@ def master_tab(bundle):
                     row[field] = names[kind[4:]].get(value, value)
             data.append(row)
         first_field, _, first_kind, _ = cols[0]
-        data.sort(key=lambda r: str(names.get(first_kind[4:], {}).get(r[first_field], r[first_field]) or ""))
+        if table in ("course", "teacher", "room"):
+            data = masters.ordered(data)
+        else:
+            data.sort(key=lambda r: str(names.get(first_kind[4:], {}).get(r[first_field], r[first_field]) or ""))
         tabs.append(dmc.TabsTab(f"{label}({len(data)})", value=table,
                                 rightSection=None if not editable else dmc.Badge("編集", size="xs", variant="light")))
         panels.append(dmc.TabsPanel(html.Div([
@@ -1251,7 +1259,7 @@ def master_tab(bundle):
     demo = dcc.ConfirmDialogProvider(
         dmc.Button("デモデータを入れる", variant="subtle", color="gray", size="sm"), id="demo-seed",
         message="マスターをすべて架空のデモデータに置き換え、表示中の月に開催枠と対応可能日を入れます。よろしいですか?")
-    return html.Div([
+    old_tables = html.Div([
         section(
             "調整共有シートから取り込む",
             dmc.Group([
@@ -1269,6 +1277,14 @@ def master_tab(bundle):
         # 保存して画面を読み直しても、開いていたタブに戻る
         dmc.Tabs([dmc.TabsList(tabs)] + panels, id="master-tabs", value="course", persistence=True,
                  persistence_type="session"),
+    ])
+    return html.Div([
+        dmc.Group([ui_masters.restore_button()], justify="flex-end"),
+        dmc.Tabs([
+            dmc.TabsList([dmc.TabsTab("授業", value="course"), dmc.TabsTab("今までの表", value="tables")]),
+            dmc.TabsPanel(ui_masters.course_list(repo, bundle), value="course"),
+            dmc.TabsPanel(old_tables, value="tables", pt="md"),
+        ], id="master-view", value="course", persistence=True, persistence_type="session"),
     ])
 
 
@@ -1345,8 +1361,9 @@ def save_master(_, all_data, ids):
     table = ctx.triggered_id["name"]
     data = next(d for d, i in zip(all_data, ids) if i["name"] == table)
     rows = keep_hidden_columns(table, parse_master_rows(table, data))
-    repo.replace(table, rows)
     label = next(lbl for name, lbl, _, _ in MASTERS if name == table)
+    masters.backup(repo, f"表「{label}」を直す前")
+    repo.replace(table, rows)
     return done(f"「{label}」を{len(rows)}件保存しました。")
 
 
@@ -1376,7 +1393,9 @@ def import_history_upload(contents):
 @action
 def seed_demo(_, year, month):
     mk = month_key(year, month)
+    masters.backup(repo, "デモデータを入れる前")
     sample_data.seed_masters(repo)
+    masters.backup(repo, "デモデータを入れたとき", initial=True)
     sample_data.seed_month(repo, mk)
     repo.save_assignments(mk, [])
     repo.save_messages(mk, [])

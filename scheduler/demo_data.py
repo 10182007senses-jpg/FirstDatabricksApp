@@ -118,6 +118,9 @@ def seed_masters(repo: Repo, teacher_a_email: str = "", teacher_b_email: str = "
                              for c, *_ in COURSES
                              for i, t in enumerate([t for t, _, cs in TEACHERS if c in cs], start=1)],
     }
+    for table in ("course", "teacher", "room"):
+        for i, r in enumerate(data[table]):
+            r["sort_order"] = i
     for table in MASTER_TABLES:
         repo.replace(table, data.get(table, []))
 
