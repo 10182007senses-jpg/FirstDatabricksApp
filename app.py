@@ -465,6 +465,9 @@ def focus_options(c):
     return options, value_of
 
 
+BOTH_ON, BOTH_OFF = "両方選ぶ", "両方外す"  # 日ごとのボタン。両方入っている日は「両方外す」
+
+
 def slot_card(bundle):
     c = bundle.ctx
     year, month = int(bundle.month[:4]), int(bundle.month[5:7])
@@ -482,9 +485,9 @@ def slot_card(bundle):
             cells.append(dmc.TableTd(dmc.Stack([
                 dmc.Group([
                     dmc.Text(str(d.day), fw=600, size="sm", c=ACCENT if weekend else "dark"),
-                    dmc.Button("午前午後", id={"type": "slot-both", "day": d.isoformat()}, size="compact-xs",
+                    dmc.Button(BOTH_OFF if {slot_id_of(d, "AM"), slot_id_of(d, "PM")} <= picked else BOTH_ON, id={"type": "slot-both", "day": d.isoformat()}, size="compact-xs",
                                variant="light", radius="sm",
-                               **{"aria-label": f"{d.month}/{d.day}の午前と午後をまとめて選ぶ・外す"}),
+                               **{"aria-label": f"{d.month}/{d.day}の午前と午後を両方選ぶ・両方外す"}),
                 ], justify="space-between", gap=4, wrap="nowrap"),
                 dmc.Checkbox(id={"type": "slot", "key": slot_id_of(d, "AM")}, label="午前", size="xs",
                              checked=slot_id_of(d, "AM") in picked),
@@ -508,7 +511,7 @@ def slot_card(bundle):
             button("開催枠を保存", "slots-save", primary=True),
         ], gap="xs"),
         step="1",
-        hint="開催する日の午前・午後にチェックを入れ(「午前午後」ボタンで両方まとめて)、早見表のイベント名(例:ゲームお仕事体験W)と、"
+        hint="開催する日の午前・午後にチェックを入れ(「両方選ぶ」で午前と午後をまとめて)、早見表のイベント名(例:ゲームお仕事体験W)と、"
              "その日に優先して入れたい系統を選びます。"
              "授業は 10:20〜11:50/13:30〜15:00。3・7・8月は平日も選べます。",
     )
@@ -525,13 +528,26 @@ def pick_slots(_w, _c, ids):
     return [date.fromisoformat(i["key"][:10]).weekday() >= 5 for i in ids], True
 
 
+# チェックに合わせて、日ごとのボタンの文字を切り替える(ブラウザの中だけで動くので待たない)
+app.clientside_callback(
+    f"""function(checked, slots, days) {{
+        const n = {{}};
+        slots.forEach((s, i) => {{ const d = s.key.slice(0, 10); n[d] = (n[d] || 0) + (checked[i] ? 1 : 0); }});
+        return days.map(d => n[d.day] === 2 ? "{BOTH_OFF}" : "{BOTH_ON}");
+    }}""",
+    Output({"type": "slot-both", "day": ALL}, "children"), Input({"type": "slot", "key": ALL}, "checked"),
+    State({"type": "slot", "key": ALL}, "id"), State({"type": "slot-both", "day": ALL}, "id"),
+    prevent_initial_call=True,
+)
+
+
 @app.callback(Output({"type": "slot", "key": ALL}, "checked", allow_duplicate=True),
               Output("dirty", "data", allow_duplicate=True),
               Input({"type": "slot-both", "day": ALL}, "n_clicks"),
               State({"type": "slot", "key": ALL}, "checked"), State({"type": "slot", "key": ALL}, "id"),
               prevent_initial_call=True)
 def pick_both_periods(_, checked, ids):
-    """日ごとの「午前午後」ボタン。両方入っていれば両方外し、そうでなければ両方入れる。"""
+    """日ごとの「両方選ぶ」ボタン。両方入っていれば両方外し、そうでなければ両方入れる。"""
     if not ctx.triggered or not ctx.triggered[0]["value"]:
         raise PreventUpdate
     day = ctx.triggered_id["day"]
