@@ -625,23 +625,27 @@ def test_quickref_colors_only_half_day_note(repo):
 
 
 def test_quickref_widens_column_for_long_course_name(repo):
-    """Excel でも授業名が折り返さないように、長い授業名がある列だけ広げる。"""
+    """Excel でも授業名が折り返さないように、長い授業名がある列だけ広げる。全角20文字を超える名前は折り返す。"""
     import io
     from dataclasses import replace
     from openpyxl import load_workbook
     from scheduler import quickref
     ctx = repo.load(MONTH).ctx
     slot = min(ctx.slots.values(), key=lambda s: (s.day, s.period))
-    long_id, short_id = list(ctx.courses)[:2]
-    ctx.courses[long_id] = replace(ctx.courses[long_id], name="Pythonを使用してじゃんけんゲームをつくろう！")
+    long_id, short_id, over_id = list(ctx.courses)[:3]
+    over = "Webアプリ開発でオリジナルのホームページをつくろう"
+    ctx.courses[long_id] = replace(ctx.courses[long_id], name="オリジナルの二足歩行ロボットを作る体験")
+    ctx.courses[over_id] = replace(ctx.courses[over_id], name=over)
     ctx.courses[short_id] = replace(ctx.courses[short_id], name="動画編集体験")
     teacher, room = next(iter(ctx.teachers)), next(iter(ctx.rooms))
-    plan = [Assignment(c, slot.slot_id, c, teacher, room) for c in (long_id, short_id)]
+    plan = [Assignment(c, slot.slot_id, c, teacher, room) for c in (long_id, short_id, over_id)]
     ws = load_workbook(io.BytesIO(quickref.build_quickref(plan, ctx))).active
     widths = {str(c.value).split("\n")[0]: ws.column_dimensions[c.column_letter].width
               for row in ws.iter_rows() for c in row if c.value}
     # 18pt の全角1文字は 24px、列の幅1は約 7px
-    assert widths["Pythonを使用してじゃんけんゲームをつくろう！"] * 7 >= 19 * 24 + 6 * 14
+    assert widths["オリジナルの二足歩行ロボットを作る体験"] * 7 >= 19 * 24
+    assert 20 * 24 <= widths[over] * 7 < 25 * 24  # 幅は20文字ぶんで止める
+    assert max(d.height or 0 for d in ws.row_dimensions.values()) == 93  # 2行+「※午前のみ」が入る高さ
     assert widths["動画編集体験"] == quickref.COURSE_WIDTH
 
 

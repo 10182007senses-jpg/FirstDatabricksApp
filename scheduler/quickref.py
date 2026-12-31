@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import io
+import math
 import unicodedata
 from dataclasses import dataclass
 
@@ -102,6 +103,7 @@ TIME_TEXT = "集合時間　10:05／13:15\n授業時間　10:20～11:50\n授業�
 PER_COLUMN = 2  # 1列に上下2つ
 MIN_COLUMNS = 5  # 早見表は E〜I の5列
 COURSE_WIDTH = 55  # Excel の授業の列の幅(長い授業名があれば、その列だけ広げる)
+NAME_MAX_CHARS = 20  # 授業名は全角でこの文字数まで1行。これより長い名前は折り返す(画面と Excel)
 
 
 def text_width(text: str, size: int) -> float:
@@ -182,6 +184,7 @@ def layout(assignments: list[Assignment], ctx: Context) -> tuple[int, list[DayBl
 def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     width, blocks = layout(assignments, ctx)
     colors = genre_colors(ctx)
+    name_max = text_width("あ" * NAME_MAX_CHARS, 18)  # 授業の列の幅の上限
     first, last = 5, 5 + width - 1  # E 列 = 5
     wb = Workbook()
     ws = wb.active
@@ -248,8 +251,12 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
         fr.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
         fr.font = Font(name=FONT, size=12)
         ws.merge_cells(start_row=row, start_column=rooms_col, end_row=row + 3, end_column=rooms_col)
-        for r, h in zip(range(row, row + 4), (87.75, 36, 87.75, 36)):
-            ws.row_dimensions[r].height = h
+        for k, h in enumerate((87.75, 36, 87.75, 36)):
+            if k % 2 == 0:  # 折り返した授業名と「※午前のみ」が切れない高さにする(1行 約31)
+                lines = [math.ceil((text_width(title, 18) - 3) / (name_max - 3)) + bool(note)
+                         for title, note in (split_name(c) for c in b.cells[k // 2 * width:(k // 2 + 1) * width] if c)]
+                h = max([h] + [31 * n for n in lines])
+            ws.row_dimensions[row + k].height = h
         row += 4
 
     ws.column_dimensions["A"].width = 3
@@ -258,8 +265,8 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     ws.column_dimensions["D"].width = 52.9
     for col in range(first, last + 1):
         cells = [b.cells[i] for b in blocks for i in range(col - first, len(b.cells), width) if b.cells[i]]
-        ws.column_dimensions[get_column_letter(col)].width = max(
-            [COURSE_WIDTH] + [text_width(split_name(c)[0], 18) for c in cells] + [text_width(c.who, 13) for c in cells])
+        ws.column_dimensions[get_column_letter(col)].width = min(name_max, max(
+            [COURSE_WIDTH] + [text_width(split_name(c)[0], 18) for c in cells] + [text_width(c.who, 13) for c in cells]))
     ws.column_dimensions[get_column_letter(extra)].width = 60
     ws.column_dimensions[get_column_letter(rooms_col)].width = 40
     # 色の凡例(表の下)
