@@ -76,20 +76,23 @@ def teacher_schedule(teacher_id: str, assignments: list[Assignment], ctx: Contex
 def _templates(ctx: Context, sender: str) -> dict[str, tuple[str, str]]:
     m = _month_label(ctx)
     raw = _templates_raw()
-    # 依頼メールは設定画面で文面を変えていれば、そちらを使う
-    subj, body = raw["notice"]
-    raw["notice"] = (ctx.settings.mail_subject.strip() or subj, ctx.settings.mail_body.strip() or body)
+    # 設定画面で文面を変えていれば、そちらを使う
+    for kind, keys in TEMPLATE_KEYS.items():
+        raw[kind] = tuple(getattr(ctx.settings, k).strip() or text for k, text in zip(keys, raw[kind]))
     return {k: (_fill(subj, m, sender), _fill(body, m, sender)) for k, (subj, body) in raw.items()}
 
 
-# 依頼メールのひな形に書ける差し込み(設定画面で文面を変えるとき)
+# 設定画面で文面を変えられる連絡文 -> Settings の (件名, 本文)
+TEMPLATE_KEYS = {"notice": ("mail_subject", "mail_body"), "unplaced": ("unplaced_subject", "unplaced_body"),
+                 "declined": ("declined_subject", "declined_body")}
+# ひな形に書ける差し込み(設定画面で文面を変えるとき)
 FIELDS = {"{月}": "対象月(例: 12月)", "{先生名}": "講師の名前(「先生」は付けない)",
           "{差出人}": "差出人の名前", "{日程}": "日付・時間帯・朝礼と授業の時間(割り当てから自動)"}
 
 
-def default_notice() -> tuple[str, str]:
-    """依頼メールの標準の文面(差し込みは {月} などのまま)。設定画面の初期値に使う。"""
-    return _templates_raw()["notice"]
+def default_template(kind: str) -> tuple[str, str]:
+    """標準の件名と本文(差し込みは {月} などのまま)。設定画面の初期値に使う。"""
+    return _templates_raw()[kind]
 
 
 def _templates_raw() -> dict[str, tuple[str, str]]:

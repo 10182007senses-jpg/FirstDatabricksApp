@@ -18,7 +18,7 @@ from datetime import date
 
 import dash
 import dash_mantine_components as dmc
-from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html
+from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
 from scheduler import llm, manager, masters, messages, models, quickref, rules, sample_data, sheet_import, solver
@@ -307,7 +307,7 @@ def next_action(bundle) -> tuple[int, str]:
 
 
 def software_alert(bundle):
-    """3月と8月(設定で変えられる)に、教室のソフトの確認をお願いする。全部の教室が済むと消える。"""
+    """3月と8月に、教室のソフトの確認をお願いする。全部の教室が済むと消える。"""
     c, today = bundle.ctx, masters.today_jst()
     rooms = masters.rooms_to_check(c, today)
     if not rooms:
@@ -367,9 +367,18 @@ for _input in [
     Input({"type": "av", "t": ALL, "s": ALL}, "checked"),
     # 表は、先生が編集・行の削除をしたときだけ変わる data_timestamp を見る
     Input("blocks-table", "data_timestamp"),
-    Input({"type": "setting", "key": ALL}, "value"),
 ]:
     app.callback(Output("dirty", "data", allow_duplicate=True), _input, prevent_initial_call=True)(_mark_dirty)
+
+
+@app.callback(Output("dirty", "data", allow_duplicate=True), Input({"type": "setting", "key": ALL}, "value"),
+              State({"type": "setting", "key": ALL}, "id"), prevent_initial_call=True)
+def mark_setting_dirty(values, ids):
+    """設定は1項目だけなので、届いた数では画面の作り直しと見分けられない。保存してある値と比べる。"""
+    saved = repo.load_settings()
+    if all(v == getattr(saved, i["key"]) for v, i in zip(values, ids)):
+        raise PreventUpdate
+    return True
 
 
 @app.callback(Output("dirty-badge", "children"), Output("year", "disabled"), Output("month", "disabled"),
@@ -1204,9 +1213,10 @@ def seed_demo(_, year, month):
 SETTING_LABELS = [
     ("creator_day_max", "クリエイターの授業を1日に入れる上限",
      "その日に優先する系統がクリエイターでないときだけ。0 にすると上限なし"),
-    ("reserve_rooms", "3月に各枠で残す空き教室の数", ""),
-    ("stale_days", "ソフト情報の確認日が古いとみなす日数", "これより古い情報を使うと警告を出します"),
 ]
+# 連絡文のひな形: 種類 -> 誰あてか
+MAIL_KINDS = {"notice": "割り当てのある先生", "unplaced": "回答したが、割り当てが入らなかった先生",
+              "declined": "回答したが、来られる日がなかった先生"}
 
 
 def settings_tab(bundle):
@@ -1228,28 +1238,33 @@ def settings_tab(bundle):
         ], justify="space-between", py=6, style={"borderBottom": f"1px solid {BORDER}"})
         for key, label, hint in SETTING_LABELS
     ]
-    months = s.check_months.split(",") if s.check_months else []
-    rows.append(dmc.Group([
-        dmc.Group([dmc.Text("教室のソフトの確認をお願いする月", size="sm"),
-                   info_tip("この月になると、教室のソフトの確認が済むまで画面の上でお知らせします。空にすると出ません。"),
-                   dmc.Badge("変更済み(初期値 3月・8月)", color="orange", variant="light", size="sm")
-                   if s.check_months != default.check_months else None], gap="xs", style={"flex": 1}),
-        dmc.MultiSelect(id={"type": "setting", "key": "check_months"}, value=months, size="sm", w=220,
-                        data=[{"label": f"{m}月", "value": str(m)} for m in range(1, 13)]),
-    ], justify="space-between", py=6, style={"borderBottom": f"1px solid {BORDER}"}))
     reset = dcc.ConfirmDialogProvider(
         dmc.Button("すべて初期値に戻す", variant="default", size="sm", radius="md"), id="settings-reset",
         message="設定(メールのひな形も)をすべて初期値に戻します。保存していた値は消えます。よろしいですか?")
-    subject, body = messages.default_notice()
+
+    def panel(kind, who):
+        subject, body = (getattr(s, k) or text for k, text in
+                         zip(messages.TEMPLATE_KEYS[kind], messages.default_template(kind)))
+        fields = {k: v for k, v in messages.FIELDS.items() if kind == "notice" or k != "{日程}"}
+        return dmc.TabsPanel(dmc.Stack([
+            dmc.Text(f"宛先:{who}", size="sm", c="dimmed"),
+            dmc.TextInput(id={"type": "mail-subject", "kind": kind}, label="件名", value=subject, size="sm"),
+            dmc.Textarea(id={"type": "mail-body", "kind": kind}, label="本文", value=body, autosize=True, minRows=12,
+                         size="sm"),
+            dmc.Group([dmc.Text("差し込み:" + " ".join(fields), size="xs", c="dimmed"),
+                       info_tip(" / ".join(f"{k} = {v}" for k, v in fields.items())
+                                + ("。{日程} は必ず1回入れてください(確定した割り当てと照合します)。"
+                                   if kind == "notice" else ""))], gap=4),
+            dmc.Group([dmc.Button("この文面を標準に戻す", id={"type": "mail-default", "kind": kind}, variant="default",
+                                  size="xs", radius="md"),
+                       dmc.Text("戻したあと「ひな形を保存」を押すと決まります", size="xs", c="dimmed")], gap="xs"),
+        ], gap="xs"), value=kind, pt="sm")
+
     mail = dmc.Stack([
-        dmc.TextInput(id="mail-subject", label="件名", value=s.mail_subject or subject, size="sm"),
-        dmc.Textarea(id="mail-body", label="本文", value=s.mail_body or body, autosize=True, minRows=12, size="sm"),
-        dmc.Group([dmc.Text("差し込み:" + " ".join(messages.FIELDS), size="xs", c="dimmed"),
-                   info_tip(" / ".join(f"{k} = {v}" for k, v in messages.FIELDS.items())
-                            + "。{日程} は必ず1回入れてください(確定した割り当てと照合します)。")], gap=4),
-        dmc.Group([button("メールのひな形を保存", "mail-save", primary=True),
-                   button("標準の文面に戻す", "mail-default")], gap="xs"),
-    ], gap="xs", maw=760)
+        dmc.Tabs([dmc.TabsList([dmc.TabsTab(messages.KIND_LABEL[k], value=k) for k in MAIL_KINDS])]
+                 + [panel(k, who) for k, who in MAIL_KINDS.items()], value="notice"),
+        dmc.Group([button("ひな形を保存", "mail-save", primary=True)]),
+    ], gap="sm", maw=760)
     return html.Div([
         section(
             "割り当ての作り方の設定",
@@ -1257,33 +1272,43 @@ def settings_tab(bundle):
             dmc.Group([button("設定を保存", "settings-save", primary=True), reset], gap="xs", mt="md"),
             hint="1枠には、第一校舎の使える教室が埋まるまで授業を入れます(授業の数は決めません)。",
         ),
-        section("依頼メールのひな形", mail,
-                hint="「③ 連絡文」で作る依頼メール(【確認後ご返信願い】)の文面です。ここで直すと次に下書きを作るときから使います。"),
+        section("連絡文のひな形", mail,
+                hint="「③ 連絡文」で作るメールの文面です。ここで直すと次に下書きを作るときから使います。"),
         danger_zone(bundle),
     ])
 
 
-@app.callback(*NOTICE, Input("mail-save", "n_clicks"), State("mail-subject", "value"), State("mail-body", "value"),
-              prevent_initial_call=True)
+@app.callback(*NOTICE, Input("mail-save", "n_clicks"),
+              State({"type": "mail-subject", "kind": ALL}, "value"), State({"type": "mail-body", "kind": ALL}, "value"),
+              State({"type": "mail-body", "kind": ALL}, "id"), prevent_initial_call=True)
 @action
-def save_mail(_, subject, body):
-    if "{日程}" not in (body or "") or (body or "").count("{日程}") != 1:
-        return alert("本文に {日程} を1回だけ入れてください。日付と時間はここに差し込みます。", "danger"), dash.no_update
+def save_mail(_, subjects, bodies, ids):
+    """3つのタブの文面をまとめて保存する。標準と同じ、または空なら標準の文面を使う。"""
     s = repo.load_settings()
-    default_subject, default_body = messages.default_notice()
-    s.mail_subject = "" if (subject or "").strip() == default_subject else (subject or "").strip()
-    s.mail_body = "" if (body or "").strip() == default_body.strip() else (body or "").strip()
+    for i, *texts in zip(ids, subjects, bodies):
+        kind = i["kind"]
+        texts = [(t or "").strip() for t in texts]
+        count = "".join(texts).count("{日程}")
+        if kind == "notice" and (count != 1 or "{日程}" not in texts[1]):
+            return alert("「依頼」の本文に {日程} を1回だけ入れてください。日付と時間はここに差し込みます。",
+                         "danger"), dash.no_update
+        if kind != "notice" and count:
+            return alert(f"「{messages.KIND_LABEL[kind]}」には日程がないので、{{日程}} は使えません。消してください。",
+                         "danger"), dash.no_update
+        for key, text, standard in zip(messages.TEMPLATE_KEYS[kind], texts, messages.default_template(kind)):
+            setattr(s, key, "" if text == standard.strip() else text)
     repo.save_settings(s)
-    return done("依頼メールのひな形を保存しました。次に下書きを作るときから使います。")
+    return done("連絡文のひな形を保存しました。次に下書きを作るときから使います。")
 
 
-@app.callback(*NOTICE, Input("mail-default", "n_clicks"), prevent_initial_call=True)
-@action
-def default_mail(_):
-    s = repo.load_settings()
-    s.mail_subject = s.mail_body = ""
-    repo.save_settings(s)
-    return done("依頼メールを標準の文面に戻しました。")
+@app.callback(Output({"type": "mail-subject", "kind": MATCH}, "value"),
+              Output({"type": "mail-body", "kind": MATCH}, "value"),
+              Input({"type": "mail-default", "kind": MATCH}, "n_clicks"), prevent_initial_call=True)
+def default_mail(n):
+    """標準の文面を欄に入れるだけ(保存はしない)。"""
+    if not n:
+        raise PreventUpdate
+    return messages.default_template(ctx.triggered_id["kind"])
 
 
 @app.callback(*NOTICE, Input("settings-save", "n_clicks"),
@@ -1293,9 +1318,6 @@ def default_mail(_):
 def save_settings(_, values, ids):
     s = repo.load_settings()
     for value, i in zip(values, ids):
-        if i["key"] == "check_months":
-            s.check_months = ",".join(sorted(value or [], key=int))
-            continue
         if value in (None, "") or int(value) < 0:
             return alert("空欄または負の値があります。0以上の整数を入れてください。", "danger"), dash.no_update
         setattr(s, i["key"], int(value))

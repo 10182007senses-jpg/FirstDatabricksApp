@@ -367,7 +367,7 @@ def save_room(repo: Repo, room_id: str | None, new: dict, today: date | None = N
 
 def rooms_to_check(ctx: Context, today: date) -> list[str]:
     """ソフトの確認をお願いする月に、今月まだ確認していない教室。ほかの月は空。使わない教室とソフトのない教室は数えない。"""
-    if str(today.month) not in ctx.settings.check_months.split(","):
+    if today.month not in ctx.settings.check_months:
         return []
     first = today.replace(day=1)
     late = {rs.room_id for rs in ctx.room_software if rs.confirmed_on is None or rs.confirmed_on < first}

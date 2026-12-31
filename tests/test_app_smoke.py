@@ -112,9 +112,9 @@ def test_settings_store_only_changes_and_reset(app_module):
 
     repo = app_module.repo
     s = Settings()
-    s.stale_days = 99
+    s.creator_day_max = 99
     repo.save_settings(s)
-    assert [r["setting_key"] for r in repo.read("app_setting")] == ["stale_days"]  # 変えた項目だけ
+    assert [r["setting_key"] for r in repo.read("app_setting")] == ["creator_day_max"]  # 変えた項目だけ
     body = str(app_module.render("settings", "2026", "12", 0)[0])
     assert "変更済み" in body and "2026年12月のデータを消す" in body
     repo.reset_settings()
@@ -254,3 +254,44 @@ def test_reset_all_keeps_a_way_back_for_masters(app_module):
     assert mod.repo.read("course") == []
     masters.restore(mod.repo, masters.list_backups(mod.repo)[0]["backup_id"])
     assert len(mod.repo.read("course")) == n
+
+
+def test_mail_templates_for_every_kind(app_module):
+    """依頼・割り当てなし・対応日なしの文面を設定画面で直すと、次の下書きに使われる。"""
+    from scheduler import messages, sample_data, solver
+
+    mod, kinds = app_module, ["notice", "unplaced", "declined"]
+    sample_data.seed_masters(mod.repo)
+    sample_data.seed_month(mod.repo, "2026-12")
+    std = [messages.default_template(k) for k in kinds]
+    ids = [{"type": "mail-body", "kind": k} for k in kinds]
+
+    def save(bodies):
+        return str(mod.save_mail.__wrapped__(1, [t[0] for t in std], bodies, ids)[0])
+
+    assert "依頼" in save(["日程なし", std[1][1], std[2][1]])
+    assert "割り当てなし" in save([std[0][1], "{日程}", std[2][1]])
+    assert not mod.repo.read("app_setting")  # だめなときは何も保存しない
+    save([std[0][1], "{先生名}先生 {月}は組めませんでした {差出人}", "{先生名}先生 来月お願いします"])
+    assert {r["setting_key"] for r in mod.repo.read("app_setting")} == {"unplaced_body", "declined_body"}
+    assert "来月お願いします" in str(mod.render("settings", "2026", "12", 0)[0])
+
+    c = mod.repo.load("2026-12").ctx
+    plan = solver.generate(c)
+    out_id, no_id = sorted(c.teachers)[:2]
+    plan = [a for a in plan if a.teacher_id not in (out_id, no_id)]
+    slot = next(iter(c.slots))
+    c.availability = {(t, s) for t, s in c.availability if t not in (out_id, no_id)} | {(out_id, slot)}
+    c.respondents = set(c.respondents) | {out_id, no_id}
+    body = {m.teacher_id: m.body for m in messages.build_messages(plan, c, "竹内")}
+    assert body[out_id].endswith("先生 12月は組めませんでした 竹内") and body[no_id].endswith("先生 来月お願いします")
+
+
+def test_setting_is_dirty_only_when_changed(app_module):
+    """画面を作り直しただけでは「保存していない変更」にしない(項目が1つでも)。"""
+    from dash.exceptions import PreventUpdate
+
+    ids = [{"type": "setting", "key": "creator_day_max"}]
+    with pytest.raises(PreventUpdate):
+        app_module.mark_setting_dirty([5], ids)
+    assert app_module.mark_setting_dirty([6], ids) is True and app_module.mark_setting_dirty([""], ids) is True
