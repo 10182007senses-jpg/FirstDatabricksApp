@@ -193,11 +193,7 @@ def layout():
             html.Div(id="status"),
             html.Div(id="dirty-badge"),
         ], gap="sm", wrap="nowrap"),
-        dmc.Group([
-            dmc.Tooltip(dmc.Text(f"保存先:{repo.db.label}", size="xs", c="dimmed", truncate="end", maw=260),
-                        label=f"保存先:{repo.db.label} / 文章生成AI:{'利用可' if llm_client.available else '未設定(定型文で動作)'}"),
-            ui_chat.toggle_button(),
-        ], gap="sm", wrap="nowrap"),
+        ui_chat.toggle_button(),
     ], justify="space-between", h="100%", px="xl", wrap="nowrap")
     return dmc.MantineProvider(theme=THEME, children=dmc.AppShell([
         dmc.AppShellHeader(header, style={"borderBottom": f"1px solid {BORDER}"}),

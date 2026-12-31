@@ -372,7 +372,11 @@ def aside(poll: int = POLL_MINUTES):
         dcc.Store(id="chat-history", data=[]),  # 会話(画面の中だけ。DB には残さない)
         dcc.Store(id="chat-job"),  # 裏で動いている AI の仕事
         dcc.Interval(id="chat-wait", interval=2000, disabled=True),  # 返事の出来上がりを見にいく
-        dmc.Text("AI アシスタント", fw=600, mb="sm"),
+        dmc.Group([
+            dmc.Text("AI アシスタント", fw=600),
+            dmc.ActionIcon("×", id="chat-close", variant="subtle", color="gray", size="md", style={"fontSize": 22},
+                           **{"aria-label": "AI アシスタントを閉じる"}),
+        ], justify="space-between", mb="sm"),
         html.Div(id="chat-notice"),
         dmc.ScrollArea(html.Div(id="chat-panel"), style={"flex": 1}, type="auto"),
         dmc.Group([
@@ -383,9 +387,12 @@ def aside(poll: int = POLL_MINUTES):
     ], p="md", style={"display": "flex", "flexDirection": "column", "borderLeft": "1px solid #e9ecef"})
 
 
+HIDDEN = {"display": "none"}
+
+
 def toggle_button():
-    """ヘッダーに置く開け閉めのボタン(チャット欄をたたむとボタンも隠れるので、ヘッダーに置く)。"""
-    return dmc.Button("AI アシスタントをたたむ", id="chat-toggle", size="xs", variant="subtle", color="gray")
+    """ヘッダーに置く「開く」ボタン。チャット欄を閉じているときだけ出す(閉じるのは欄の右上の ×)。"""
+    return dmc.Button("AI アシスタントを開く", id="chat-toggle", size="xs", variant="subtle", color="gray", style=HIDDEN)
 
 
 def aside_config(width=WIDTH, closed: bool = False) -> dict:
@@ -637,11 +644,10 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
         data, name = quickref_file(repo, trig["id"])
         return dcc.send_bytes(data, name)
 
-    @app.callback(Output("appshell", "aside"), Output("chat-toggle", "children"),
-                  Input("chat-toggle", "n_clicks"), Input("aside-width", "data"), State("appshell", "aside"))
-    def _toggle(_n, width, current):
+    @app.callback(Output("appshell", "aside"), Output("chat-toggle", "style"),
+                  Input("chat-toggle", "n_clicks"), Input("chat-close", "n_clicks"), Input("aside-width", "data"), State("appshell", "aside"))
+    def _toggle(_open, _close, width, current):
         closed = bool((current or {}).get("collapsed", {}).get("desktop"))
-        if ctx.triggered_id == "chat-toggle":
-            closed = not closed
-        label = "AI アシスタントを開く" if closed else "AI アシスタントをたたむ"
-        return aside_config(width or WIDTH, closed), label
+        if ctx.triggered_id in ("chat-toggle", "chat-close"):
+            closed = ctx.triggered_id == "chat-close"
+        return aside_config(width or WIDTH, closed), {} if closed else HIDDEN
