@@ -14,6 +14,8 @@ import io
 from dataclasses import dataclass
 
 from openpyxl import Workbook
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.cell.text import InlineFont
 from openpyxl.utils import get_column_letter
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
@@ -33,7 +35,7 @@ LEGEND_GROUPS = {"IT": "IT・ロボット", "ロボット": "IT・ロボット"}
 EXTRA_COLORS = ["FFF2CC", "D9F2F2", "EDEDED"]
 NO_GENRE_COLOR = "F2F2F2"
 TEACHER_COLOR = "1E6B3A"  # 講師名・教室の行(濃い緑)
-HALF_TEXT_COLOR = {"AM": "C00000", "PM": "7030A0"}  # 「※午前のみ」「※午後のみ」の授業名の文字色
+HALF_TEXT_COLOR = {"AM": "C00000", "PM": "7030A0"}  # 「※午前のみ」「※午後のみ」の文字色(授業名は黒のまま)
 EXCLUDED_FREE = ("lab",)  # 空き教室に出さない教室(名前の頭)。第三校舎も出さない
 
 
@@ -54,6 +56,14 @@ def cell_color(colors: dict, cell: "Cell") -> str:
 
 def half_period(cell: "Cell") -> str | None:
     return next(iter(cell.periods)) if len(cell.periods) == 1 else None
+
+
+def split_name(cell: "Cell") -> tuple[str, str]:
+    """(授業名, 「※午前のみ」などの注記。両方の時間帯なら空)。"""
+    if half_period(cell) is None:
+        return cell.name, ""
+    title, _, note = cell.name.rpartition("\n")
+    return title, note
 
 
 def legend(ctx: Context) -> list[tuple[str, str]]:
@@ -211,9 +221,12 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
             if cell is not None:
                 fill = PatternFill("solid", fgColor="FF" + cell_color(colors, cell))
                 name = put(top, col, cell.name, fill=fill)
-                half = half_period(cell)
-                if half:
-                    name.font = Font(name=FONT, size=18, bold=True, color="FF" + HALF_TEXT_COLOR[half])
+                title, note = split_name(cell)
+                if note:  # 「※午前のみ」「※午後のみ」の文字だけ色を変える
+                    base = {"rFont": FONT, "sz": 18, "b": True}
+                    name.value = CellRichText(
+                        TextBlock(InlineFont(**base), title + "\n"),
+                        TextBlock(InlineFont(**base, color="FF" + HALF_TEXT_COLOR[half_period(cell)]), note))
                 who = put(top + 1, col, cell.who, fill=fill)
                 who.font = Font(name=FONT, size=13, bold=True, color="FF" + TEACHER_COLOR)
             else:
@@ -243,7 +256,7 @@ def build_quickref(assignments: list[Assignment], ctx: Context) -> bytes:
     put(row + 1, 2, "色の見方", size=14, border=None)
     for k, (label, color) in enumerate(legend(ctx)):
         put(row + 1, first + k, label, size=14, fill=PatternFill("solid", fgColor="FF" + color))
-    note = put(row + 2, first, "薄い色・赤字は午前のみ、薄い色・紫字は午後のみ", size=12, border=None)
+    note = put(row + 2, first, "薄い色のマスは、午前のみ(※が赤字)か午後のみ(※が紫字)", size=12, border=None)
     note.font = Font(name=FONT, size=12)
     buf = io.BytesIO()
     wb.save(buf)

@@ -603,6 +603,27 @@ def test_quickref_month_title_free_rooms_and_colors(repo):
     assert quickref.GENRE_COLORS["IT"] == quickref.GENRE_COLORS["ロボット"]
 
 
+def test_quickref_colors_only_half_day_note(repo):
+    """午前のみ・午後のみの授業は「※…のみ」の文字だけ色が付き、授業名は黒のまま。"""
+    import io
+    from openpyxl import load_workbook
+    from openpyxl.cell.rich_text import CellRichText
+    from scheduler import quickref
+    ctx = repo.load(MONTH).ctx
+    by_period = {p: next(s for s in ctx.slots.values() if s.period == p) for p in ("AM", "PM")}
+    course, teacher, room = next(iter(ctx.courses)), next(iter(ctx.teachers)), next(iter(ctx.rooms))
+    for period, note in (("AM", "※午前のみ"), ("PM", "※午後のみ")):
+        a = Assignment("x", by_period[period].slot_id, course, teacher, room)
+        cell = quickref.day_courses([a], ctx)[by_period[period].day][0]
+        assert quickref.split_name(cell) == (ctx.course_name(course), note)
+        ws = load_workbook(io.BytesIO(quickref.build_quickref([a], ctx)), rich_text=True).active
+        rich = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, CellRichText)]
+        assert len(rich) == 1
+        title, mark = rich[0]
+        assert title.text.strip() == ctx.course_name(course) and title.font.color is None
+        assert mark.text == note and mark.font.color.rgb == "FF" + quickref.HALF_TEXT_COLOR[period]
+
+
 def test_creator_day_max(repo):
     """クリエイターは、その日に優先する系統でなければ1日に上限まで。"""
     ctx = repo.load(MONTH).ctx

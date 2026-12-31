@@ -799,10 +799,12 @@ def quickref_grid(rows: list[dict], c, locked: bool):
             body = html.Div("＋" if not locked else "", id=ident, n_clicks=0,
                             style={"minHeight": 52, "color": "#bbb", "lineHeight": "52px", **clickable})
             return html.Td(body, rowSpan=2, style={**QR_CELL, "minWidth": 150})
-        half = quickref.half_period(cell)
+        title, note = quickref.split_name(cell)
         body = html.Div([
-            html.Div(cell.name, style={"paddingBottom": 4, "borderBottom": "1px solid #999",
-                                       "color": "#" + quickref.HALF_TEXT_COLOR[half] if half else None}),
+            # 授業名は途中で改行しない(列のほうを広げる)。色は「※午前のみ」「※午後のみ」だけに付ける
+            html.Div([title, html.Div(note, style={
+                "color": "#" + quickref.HALF_TEXT_COLOR[quickref.half_period(cell)]}) if note else None],
+                style={"paddingBottom": 4, "borderBottom": "1px solid #999", "whiteSpace": "nowrap"}),
             html.Div(cell.who, style={"paddingTop": 4, "fontSize": 11, "color": "#" + quickref.TEACHER_COLOR}),
         ], id=ident, n_clicks=0, style=clickable)
         bad = cell.ids & flagged
@@ -845,7 +847,7 @@ def quickref_grid(rows: list[dict], c, locked: bool):
     legend = dmc.Group([dmc.Text("色の見方:", size="xs", c="dimmed")] + [
         dmc.Badge(label, radius="sm", variant="outline", color="gray", style={"background": "#" + color, "color": "#333"})
         for label, color in quickref.legend(c)] + [
-        info_tip("薄い色・赤字は午前のみ、薄い色・紫字は午後のみ")], gap=6, mt="xs")
+        info_tip("薄い色のマスは、午前のみ(※が赤字)か午後のみ(※が紫字)")], gap=6, mt="xs")
     outside = [r for r in rows if r["slot_id"] not in c.slots]
     stale = alert("開催枠から外れた割り当てがあります(早見表には出ません):" + "、".join(
         f"(開催枠なし){r['slot_id'][5:7].lstrip('0')}/{r['slot_id'][8:10].lstrip('0')} "
