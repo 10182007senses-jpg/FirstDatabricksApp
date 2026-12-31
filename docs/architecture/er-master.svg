@@ -1,0 +1,264 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1316 800" width="1316" height="800" font-family='"Hiragino Sans","Yu Gothic UI","Meiryo","Noto Sans CJK JP","Noto Sans JP",sans-serif'>
+<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#707070"/></marker><marker id="tail" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#707070"/></marker></defs>
+<rect width="1316" height="800" fill="#fff"/>
+<path d="M270,73 H288 V73 H344" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M279,73 L270,68 M279,73 L270,78 M337,68 V78" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M270,91 H288 V73 H344" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M279,91 L270,86 M279,91 L270,96 M337,68 V78" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M270,187 H300 V205 H344" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M279,187 L270,182 M279,187 L270,192 M337,200 V210" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M270,205 H300 V205 H344" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M279,205 L270,200 M279,205 L270,210 M337,200 V210" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M270,301 H300 V205 H344" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M279,301 L270,296 M279,301 L270,306 M337,200 V210" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M270,319 H300 V205 H344" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M279,319 L270,314 M279,319 L270,324 M337,200 V210" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M270,415 H300 V205 H344" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M279,415 L270,410 M279,415 L270,420 M337,200 V210" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M270,433 H312 V529 H270" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M279,433 L270,428 M279,433 L270,438 M277,524 V534" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M594,241 H612 V73 H594" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M603,241 L594,236 M603,241 L594,246 M601,68 V78" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M344,409 H312 V529 H270" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M335,409 L344,404 M335,409 L344,414 M277,524 V534" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M594,391 H624 V601 H668" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M603,391 L594,386 M603,391 L594,396 M661,596 V606" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M668,73 H612 V73 H594" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M659,73 L668,68 M659,73 L668,78 M601,68 V78" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M668,91 H636 V205 H594" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M659,91 L668,86 M659,91 L668,96 M601,200 V210" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M668,223 H636 V205 H594" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M659,223 L668,218 M659,223 L668,228 M601,200 V210" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M918,205 H936 V73 H992" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M927,205 L918,200 M927,205 L918,210 M985,68 V78" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M668,319 H636 V205 H594" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M659,319 L668,314 M659,319 L668,324 M601,200 V210" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M918,337 H936 V73 H992" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M927,337 L918,332 M927,337 L918,342 M985,68 V78" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+<path d="M668,451 H636 V205 H594" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M659,451 L668,446 M659,451 L668,456 M601,200 V210" fill="none" stroke="#6B46C1" stroke-width="1.3"/>
+<path d="M918,469 H948 V601 H918" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M927,469 L918,464 M927,469 L918,474 M925,596 V606" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M992,241 H948 V601 H918" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M983,241 L992,236 M983,241 L992,246 M925,596 V606" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M992,259 H948 V601 H918" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<path d="M983,259 L992,254 M983,259 L992,264 M925,596 V606" fill="none" stroke="#C05621" stroke-width="1.3"/>
+<rect x="20" y="20" width="250" height="88" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="20" y="20" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="30" y="35" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">genre_substitute</text>
+<text x="30" y="50" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">代わりの系統</text>
+<text x="30" y="77" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="54" y="77" font-size="12" fill="#222" font-weight="normal" text-anchor="start">genre_id</text>
+<text x="260" y="77" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="30" y="95" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="54" y="95" font-size="12" fill="#222" font-weight="normal" text-anchor="start">substitute_genre_id</text>
+<text x="260" y="95" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<rect x="20" y="134" width="250" height="88" rx="4" fill="#fff" stroke="#2E7D4F"/>
+<rect x="20" y="134" width="250" height="36" rx="4" fill="#2E7D4F"/>
+<text x="30" y="149" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">key_course</text>
+<text x="30" y="164" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">重点授業</text>
+<text x="30" y="191" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="54" y="191" font-size="12" fill="#222" font-weight="normal" text-anchor="start">course_id</text>
+<text x="260" y="191" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="30" y="209" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="54" y="209" font-size="12" fill="#222" font-weight="normal" text-anchor="start">substitute_course_id</text>
+<text x="260" y="209" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<rect x="20" y="248" width="250" height="88" rx="4" fill="#fff" stroke="#2E7D4F"/>
+<rect x="20" y="248" width="250" height="36" rx="4" fill="#2E7D4F"/>
+<text x="30" y="263" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">course_conflict</text>
+<text x="30" y="278" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">同時に入れない授業</text>
+<text x="30" y="305" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="54" y="305" font-size="12" fill="#222" font-weight="normal" text-anchor="start">course_id</text>
+<text x="260" y="305" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="30" y="323" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="54" y="323" font-size="12" fill="#222" font-weight="normal" text-anchor="start">other_course_id</text>
+<text x="260" y="323" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<rect x="20" y="362" width="250" height="88" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="20" y="362" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="30" y="377" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">course_software</text>
+<text x="30" y="392" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">必要なソフト</text>
+<text x="30" y="419" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="54" y="419" font-size="12" fill="#222" font-weight="normal" text-anchor="start">course_id</text>
+<text x="260" y="419" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="30" y="437" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="54" y="437" font-size="12" fill="#222" font-weight="normal" text-anchor="start">software_id</text>
+<text x="260" y="437" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<rect x="20" y="476" width="250" height="88" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="20" y="476" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="30" y="491" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">software</text>
+<text x="30" y="506" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">ソフト</text>
+<text x="30" y="533" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">PK</text>
+<text x="54" y="533" font-size="12" fill="#222" font-weight="bold" text-anchor="start">software_id</text>
+<text x="260" y="533" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="30" y="551" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="54" y="551" font-size="12" fill="#222" font-weight="normal" text-anchor="start">name</text>
+<text x="260" y="551" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<rect x="344" y="20" width="250" height="106" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="344" y="20" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="354" y="35" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">genre</text>
+<text x="354" y="50" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">系統</text>
+<text x="354" y="77" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">PK</text>
+<text x="378" y="77" font-size="12" fill="#222" font-weight="bold" text-anchor="start">genre_id</text>
+<text x="584" y="77" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="354" y="95" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="95" font-size="12" fill="#222" font-weight="normal" text-anchor="start">name</text>
+<text x="584" y="95" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="354" y="113" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="113" font-size="12" fill="#222" font-weight="normal" text-anchor="start">r5_target</text>
+<text x="584" y="113" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">BOOLEAN</text>
+<rect x="344" y="152" width="250" height="160" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="344" y="152" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="354" y="167" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">course</text>
+<text x="354" y="182" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">体験授業</text>
+<text x="354" y="209" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">PK</text>
+<text x="378" y="209" font-size="12" fill="#222" font-weight="bold" text-anchor="start">course_id</text>
+<text x="584" y="209" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="354" y="227" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="227" font-size="12" fill="#222" font-weight="normal" text-anchor="start">name</text>
+<text x="584" y="227" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="354" y="245" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="378" y="245" font-size="12" fill="#222" font-weight="normal" text-anchor="start">genre_id</text>
+<text x="584" y="245" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="354" y="263" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="263" font-size="12" fill="#2E7D4F" font-weight="bold" text-anchor="start">capacity</text>
+<text x="584" y="263" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">INT</text>
+<text x="354" y="281" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="281" font-size="12" fill="#2E7D4F" font-weight="bold" text-anchor="start">note</text>
+<text x="584" y="281" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="354" y="299" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="299" font-size="12" fill="#2E7D4F" font-weight="bold" text-anchor="start">sort_order</text>
+<text x="584" y="299" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">INT</text>
+<rect x="344" y="338" width="250" height="142" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="344" y="338" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="354" y="353" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">room_software</text>
+<text x="354" y="368" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">教室のソフト</text>
+<text x="354" y="395" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="378" y="395" font-size="12" fill="#222" font-weight="normal" text-anchor="start">room_id</text>
+<text x="584" y="395" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="354" y="413" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="378" y="413" font-size="12" fill="#222" font-weight="normal" text-anchor="start">software_id</text>
+<text x="584" y="413" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="354" y="431" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="431" font-size="12" fill="#222" font-weight="normal" text-anchor="start">valid_from</text>
+<text x="584" y="431" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">DATE</text>
+<text x="354" y="449" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="449" font-size="12" fill="#222" font-weight="normal" text-anchor="start">valid_to</text>
+<text x="584" y="449" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">DATE</text>
+<text x="354" y="467" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="378" y="467" font-size="12" fill="#222" font-weight="normal" text-anchor="start">confirmed_on</text>
+<text x="584" y="467" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">DATE</text>
+<rect x="668" y="20" width="250" height="106" rx="4" fill="#fff" stroke="#2E7D4F"/>
+<rect x="668" y="20" width="250" height="36" rx="4" fill="#2E7D4F"/>
+<text x="678" y="35" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">course_priority</text>
+<text x="678" y="50" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">授業の優先度</text>
+<text x="678" y="77" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="702" y="77" font-size="12" fill="#222" font-weight="normal" text-anchor="start">genre_id</text>
+<text x="908" y="77" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="95" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="702" y="95" font-size="12" fill="#222" font-weight="normal" text-anchor="start">course_id</text>
+<text x="908" y="95" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="113" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="702" y="113" font-size="12" fill="#222" font-weight="normal" text-anchor="start">rank</text>
+<text x="908" y="113" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">INT</text>
+<rect x="668" y="152" width="250" height="88" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="668" y="152" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="678" y="167" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">teacher_course</text>
+<text x="678" y="182" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">担当できる授業</text>
+<text x="678" y="209" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="702" y="209" font-size="12" fill="#222" font-weight="normal" text-anchor="start">teacher_id</text>
+<text x="908" y="209" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="227" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="702" y="227" font-size="12" fill="#222" font-weight="normal" text-anchor="start">course_id</text>
+<text x="908" y="227" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<rect x="668" y="266" width="250" height="106" rx="4" fill="#fff" stroke="#2E7D4F"/>
+<rect x="668" y="266" width="250" height="36" rx="4" fill="#2E7D4F"/>
+<text x="678" y="281" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">teacher_priority</text>
+<text x="678" y="296" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">講師の優先順位</text>
+<text x="678" y="323" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="702" y="323" font-size="12" fill="#222" font-weight="normal" text-anchor="start">course_id</text>
+<text x="908" y="323" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="341" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="702" y="341" font-size="12" fill="#222" font-weight="normal" text-anchor="start">teacher_id</text>
+<text x="908" y="341" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="359" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="702" y="359" font-size="12" fill="#222" font-weight="normal" text-anchor="start">rank</text>
+<text x="908" y="359" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">INT</text>
+<rect x="668" y="398" width="250" height="124" rx="4" fill="#fff" stroke="#2E7D4F"/>
+<rect x="668" y="398" width="250" height="36" rx="4" fill="#2E7D4F"/>
+<text x="678" y="413" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">course_room</text>
+<text x="678" y="428" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">優先・予備の教室</text>
+<text x="678" y="455" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="702" y="455" font-size="12" fill="#222" font-weight="normal" text-anchor="start">course_id</text>
+<text x="908" y="455" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="473" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="702" y="473" font-size="12" fill="#222" font-weight="normal" text-anchor="start">room_id</text>
+<text x="908" y="473" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="491" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="702" y="491" font-size="12" fill="#222" font-weight="normal" text-anchor="start">priority</text>
+<text x="908" y="491" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="509" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="702" y="509" font-size="12" fill="#222" font-weight="normal" text-anchor="start">sort_order</text>
+<text x="908" y="509" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">INT</text>
+<rect x="668" y="548" width="250" height="142" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="668" y="548" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="678" y="563" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">room</text>
+<text x="678" y="578" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">教室</text>
+<text x="678" y="605" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">PK</text>
+<text x="702" y="605" font-size="12" fill="#222" font-weight="bold" text-anchor="start">room_id</text>
+<text x="908" y="605" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="623" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="702" y="623" font-size="12" fill="#222" font-weight="normal" text-anchor="start">name</text>
+<text x="908" y="623" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="678" y="641" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="702" y="641" font-size="12" fill="#2E7D4F" font-weight="bold" text-anchor="start">usable</text>
+<text x="908" y="641" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">BOOLEAN</text>
+<text x="678" y="659" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="702" y="659" font-size="12" fill="#2E7D4F" font-weight="bold" text-anchor="start">only_listed</text>
+<text x="908" y="659" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">BOOLEAN</text>
+<text x="678" y="677" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="702" y="677" font-size="12" fill="#2E7D4F" font-weight="bold" text-anchor="start">sort_order</text>
+<text x="908" y="677" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">INT</text>
+<rect x="992" y="20" width="250" height="142" rx="4" fill="#fff" stroke="#1F5FA8"/>
+<rect x="992" y="20" width="250" height="36" rx="4" fill="#1F5FA8"/>
+<text x="1002" y="35" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">teacher</text>
+<text x="1002" y="50" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">講師</text>
+<text x="1002" y="77" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">PK</text>
+<text x="1026" y="77" font-size="12" fill="#222" font-weight="bold" text-anchor="start">teacher_id</text>
+<text x="1232" y="77" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="1002" y="95" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="1026" y="95" font-size="12" fill="#222" font-weight="normal" text-anchor="start">name</text>
+<text x="1232" y="95" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="1002" y="113" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="1026" y="113" font-size="12" fill="#222" font-weight="normal" text-anchor="start">active</text>
+<text x="1232" y="113" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">BOOLEAN</text>
+<text x="1002" y="131" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="1026" y="131" font-size="12" fill="#2E7D4F" font-weight="bold" text-anchor="start">email</text>
+<text x="1232" y="131" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="1002" y="149" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="1026" y="149" font-size="12" fill="#2E7D4F" font-weight="bold" text-anchor="start">sort_order</text>
+<text x="1232" y="149" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">INT</text>
+<rect x="992" y="188" width="250" height="124" rx="4" fill="#fff" stroke="#2E7D4F"/>
+<rect x="992" y="188" width="250" height="36" rx="4" fill="#2E7D4F"/>
+<text x="1002" y="203" font-size="13" fill="#fff" font-weight="bold" text-anchor="start">room_alternative</text>
+<text x="1002" y="218" font-size="11" fill="#fff" font-weight="normal" text-anchor="start">代わりの教室</text>
+<text x="1002" y="245" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="1026" y="245" font-size="12" fill="#222" font-weight="normal" text-anchor="start">room_id</text>
+<text x="1232" y="245" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="1002" y="263" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start">FK</text>
+<text x="1026" y="263" font-size="12" fill="#222" font-weight="normal" text-anchor="start">alt_room_id</text>
+<text x="1232" y="263" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<text x="1002" y="281" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="1026" y="281" font-size="12" fill="#222" font-weight="normal" text-anchor="start">valid_until</text>
+<text x="1232" y="281" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">DATE</text>
+<text x="1002" y="299" font-size="9.5" fill="#666" font-weight="bold" text-anchor="start"></text>
+<text x="1026" y="299" font-size="12" fill="#222" font-weight="normal" text-anchor="start">note</text>
+<text x="1232" y="299" font-size="9.5" fill="#777" font-weight="normal" text-anchor="end">STRING</text>
+<rect x="20" y="724" width="14" height="14" rx="3" fill="#1F5FA8"/>
+<text x="42" y="736" font-size="12" fill="#222" font-weight="normal" text-anchor="start">要件定義書の ER 図にある表</text>
+<rect x="310" y="724" width="14" height="14" rx="3" fill="#2E7D4F"/>
+<text x="332" y="736" font-size="12" fill="#222" font-weight="normal" text-anchor="start">開発中に足した表・列(緑の太字)</text>
+<rect x="600" y="724" width="14" height="14" rx="3" fill="#8A8A8A"/>
+<text x="622" y="736" font-size="12" fill="#222" font-weight="normal" text-anchor="start">今は使っていない表・ほかの図の表</text>
+<text x="4" y="770" font-size="16" fill="#000" font-weight="bold" text-anchor="start">ER 図 1/3:マスター(15個)</text>
+<text x="4" y="790" font-size="11.5" fill="#444" font-weight="normal" text-anchor="start">表と列は scheduler/schema.py から作成。PK・FK は意味の上でのつながりで、Databricks に制約としては登録していない。</text>
+</svg>
