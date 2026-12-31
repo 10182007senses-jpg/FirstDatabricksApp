@@ -1,13 +1,14 @@
-"""メールの見張り(spec/SPEC-ai-agent.md 4.5)。教室が使えない連絡と、先生の欠席を、変更の提案にする。
+"""メールの見張り(spec/SPEC-ai-agent.md 4.5)。先生の欠席を、変更の提案にする。
+
+教室が使えない連絡は Teams で届くので、メールでは扱わない(① 準備かチャットで入れる)。
 
 1. 受信箱の最近のメールを並べ、読んだもの(agent_item の message id)は飛ばす
 2. 差出人で、読むかどうかを決める(AI は使わない)。事務(agent_setting の agent_mail_senders)か、
    講師マスターのアドレスなら読む。どちらでもなければ「対象外」として記録だけする(迷惑メールやいたずらを AI に渡さない)
-3. 何の連絡かは AI が本文から決める(教室が使えない/先生が休む/その他)。1通に両方あってもよい。
+3. 何の連絡かは AI が本文から決める(先生が休む/教室のこと/その他)。教室のことは何もせずに飛ばす。
    引用を取り除き、先生の名前は記号にして渡す。誰が休むかは、本文に名前があればその先生、なければ差出人の先生
-4. JSON を確かめる(対象月の開催枠か、教室がマスターにあるか、先生が決まるか)。だめなら「要確認」
-5. 教室:add_room_block と、その教室・枠の割り当ての移し先(repair.relocate_room)を1件の提案にする。
-   欠席:先生ごとに remove_availability と、割り当ての代わり(repair.substitute_teacher)を1件の提案にする
+4. JSON を確かめる(対象月の開催枠か、先生が決まるか)。だめなら「要確認」
+5. 先生ごとに remove_availability と、割り当ての代わり(repair.substitute_teacher)を1件の提案にする
 
 AI は提案を作るための読み取りをするだけで、割り当てもマスターも書き換えない。反映は人の承認。
 """
@@ -16,11 +17,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-import unicodedata
 from datetime import date
 
-from scheduler import proposal, repair
-from scheduler.repair import absence_changes, room_block_changes  # noqa: F401  (チャットと共通)
+from scheduler import proposal
+from scheduler.repair import absence_changes  # チャットと共通
 from scheduler.data_access import Repo
 from scheduler.models import PERIOD_LABEL, format_day
 
@@ -41,27 +41,26 @@ MAIL_SYSTEM = """あなたは体験授業の運営に届いたメールを読み
 JSON だけを返してください。説明や ``` は付けないでください。形は次のとおりです。
 
 {{"items": [
-   {{"type": "room_block", "day": "YYYY-MM-DD", "periods": ["am"] / ["pm"] / ["am", "pm"], "room": "教室名", "reason": "理由(短く)"}},
-   {{"type": "absence", "day": "YYYY-MM-DD", "periods": [...], "teacher": "講師の記号 または 差出人", "reason": "理由(短く。書かれていなければ空)"}}
+   {{"type": "absence", "day": "YYYY-MM-DD", "periods": ["am"] / ["pm"] / ["am", "pm"], "teacher": "講師の記号 または 差出人", "reason": "理由(短く。書かれていなければ空)"}},
+   {{"type": "room"}}
  ],
  "unclear": "読めなかった点。なければ空文字"}}
 
 連絡の種類:
-- room_block:教室が使えない(行事、点検、工事、設備の故障など)。差出人が事務でも講師でもよい
 - absence:講師が来られない(休む・行けない)。
   teacher には、本文に講師が書かれていればその講師の記号(例:講師A)を、
   差出人の講師本人のことなら "差出人" を入れます。講師の記号は次のとおりです: {teachers}
+- room:教室が使えない(行事、点検、工事、設備の故障など)。扱わないので type だけを1つ入れ、日付や教室は書きません
 - どちらでもない連絡(質問、お礼、資料の共有、来られるという連絡など)は items を空にします
-- 1通に両方が書かれていれば、両方入れます。教室が使えないだけの連絡を absence にしないでください
+- 1通に両方が書かれていれば、両方入れます。教室が使えないだけの連絡を absence にしないでください。
+  absence には、講師が休む日と時間帯だけを入れます(教室が使えない日を混ぜない)
 
 決まり:
 - 対象は {month_label} です。年が書かれていなければ {year} 年として読んでください
 - 時刻で書かれていたら時間帯に直します。午前は {am}、午後は {pm} です。重なる時間帯をすべて入れます
 - 時間帯が書かれていなければ終日(["am", "pm"])とします
-- 教室は次の一覧から、書かれた名前と同じものを選びます: {rooms}
-  一覧にない教室なら、書かれたとおりに入れてください(作らない・言い換えない)
 - 開催日は次の日だけです: {days}
-- 日付・時間帯・教室・講師のどれかが決められないときは、その item を入れずに unclear に書きます"""
+- 休む日付・時間帯・講師のどれかが決められないときは、その item を入れずに unclear に書きます"""
 
 
 def strip_quotes(text: str) -> str:
@@ -75,11 +74,6 @@ def strip_quotes(text: str) -> str:
             continue
         out.append(line.rstrip())
     return "\n".join(out).strip()
-
-
-def _norm(s: str) -> str:
-    s = unicodedata.normalize("NFKC", str(s or "")).strip().lower()
-    return re.sub(r"\s+|教室$|号室$|室$", "", s)
 
 
 def parse_json(text) -> dict | None:
@@ -113,7 +107,6 @@ def mail_system(ctx, month: str) -> str:
     return MAIL_SYSTEM.format(
         month_label=f"{int(month[:4])}年{int(month[5:])}月", year=int(month[:4]),
         am="10:20〜11:50(講師は10:10から)", pm="13:30〜15:00(講師は13:10から)",
-        rooms="、".join(sorted(ctx.rooms.values())),
         teachers="、".join(sorted(t.name for t in ctx.teachers.values() if t.active)),  # 送る前に記号になる
         days="、".join(f"{d.isoformat()}({format_day(d)})" for d in days) or "(まだありません)")
 
@@ -132,7 +125,9 @@ def _teacher_of(ctx, written: str, sender_tid: str | None) -> str | None:
 
 
 def check_items(data: dict, ctx, month: str, sender_tid: str | None = None) -> tuple[list[dict], list[str]]:
-    """AI の JSON を確かめ、{type, slot, room|teacher, reason} の一覧と、問題点を返す。
+    """AI の JSON を確かめ、{type, slot, teacher, reason} の一覧と、問題点を返す。
+
+    教室の連絡だけなら、どちらも空になる。
 
     時間帯の一部だけが開催枠のとき(例:終日と書かれたが午前しか開催しない日)は、開催する枠だけを残す。
     """
@@ -141,15 +136,16 @@ def check_items(data: dict, ctx, month: str, sender_tid: str | None = None) -> t
         problems.append(f"読めなかった点:{data['unclear']}")
     items = data.get("items")
     if not isinstance(items, list) or not items:
-        problems.append("教室が使えない連絡や、欠席の連絡ではないようです")
+        problems.append("欠席の連絡ではないようです")
         return [], problems
-    by_name = {_norm(n): r for r, n in ctx.rooms.items()}
     out = []
     for it in items:
-        if not isinstance(it, dict) or it.get("type", data.get("kind")) not in ("room_block", "absence"):
+        kind = it.get("type", data.get("kind")) if isinstance(it, dict) else None
+        if kind in ("room", "room_block"):  # 教室の連絡は Teams で届くので扱わない
+            continue
+        if kind != "absence":
             problems.append("読み取った形が正しくありません")
             continue
-        kind = it.get("type", data.get("kind"))
         try:
             day = date.fromisoformat(str(it.get("day", ""))[:10])
         except ValueError:
@@ -159,16 +155,10 @@ def check_items(data: dict, ctx, month: str, sender_tid: str | None = None) -> t
             problems.append(f"{format_day(day)}は対象の月ではありません")
             continue
         found = {"type": kind, "reason": str(it.get("reason") or "").strip()[:60]}
-        if kind == "room_block":
-            found["room"] = by_name.get(_norm(it.get("room", "")))
-            if found["room"] is None:
-                problems.append(f"教室「{it.get('room')}」は教室マスターにありません")
-                continue
-        else:
-            found["teacher"] = _teacher_of(ctx, it.get("teacher", ""), sender_tid)
-            if found["teacher"] is None:
-                problems.append(f"{format_day(day)}に休む先生を決められません(「{it.get('teacher') or '書かれていない'}」)")
-                continue
+        found["teacher"] = _teacher_of(ctx, it.get("teacher", ""), sender_tid)
+        if found["teacher"] is None:
+            problems.append(f"{format_day(day)}に休む先生を決められません(「{it.get('teacher') or '書かれていない'}」)")
+            continue
         periods = it.get("periods") or []
         periods = [PERIODS.get(str(p).lower()) for p in (periods if isinstance(periods, list) else [periods])]
         if not periods or None in periods:
@@ -179,13 +169,6 @@ def check_items(data: dict, ctx, month: str, sender_tid: str | None = None) -> t
             problems.append(f"{format_day(day)} {'・'.join(PERIOD_LABEL[p] for p in periods)}は開催枠ではありません")
         out += [{**found, "slot": slot} for slot in slots]
     return out, problems
-
-
-def title_of(ctx, blocks: list[tuple[str, str, str]]) -> str:
-    first = blocks[0]
-    s = ctx.slots[first[1]]
-    more = f" ほか{len(blocks) - 1}件" if len(blocks) > 1 else ""
-    return f"{format_day(s.day)} {PERIOD_LABEL[s.period]} {ctx.room_name(first[0])}が使えない{more}"
 
 
 def read_mail(ctx, month: str, mail: dict, client, sender: str) -> tuple[dict | None, dict, str]:
@@ -229,25 +212,16 @@ def handle_mail(repo: Repo, month: str, mail: dict, client, sender_tid: str | No
         return result("needs_review", f"{head}を AI が読めませんでした")
     found, problems = check_items(data, ctx, month, sender_tid)
     detail["problems"] = problems
+    if not found and not problems:
+        return result("ignored", f"{head}は教室の連絡なので扱いませんでした")
     if not found:
         return result("needs_review", f"{head}:" + ("。".join(problems) or "読めませんでした") + "(未対応の連絡)")
     note = f"(注意:{'。'.join(problems)})" if problems else ""
     attach = {"mail": {"from": mail.get("from", ""), "subject": mail.get("subject", ""), "body": body[:2000]}}
     props, done = [], []
 
-    blocks = [(f["room"], f["slot"], f["reason"]) for f in found if f["type"] == "room_block"]
-    if blocks:
-        changes, lines = room_block_changes(repo, month, blocks)
-        if changes:
-            reason = (f"{head}より。" + "".join(f"{l}。" for l in lines)
-                      + ("" if lines else "その枠に割り当てはありません。") + note)
-            props.append(proposal.create(repo, month, "change", SOURCE, title_of(ctx, blocks), changes,
-                                         reason=reason, attachments=attach))
-        else:
-            done.append("その教室は、もう使えない教室になっています")
-
-    for tid in dict.fromkeys(f["teacher"] for f in found if f["type"] == "absence"):
-        mine = [f for f in found if f["type"] == "absence" and f["teacher"] == tid]
+    for tid in dict.fromkeys(f["teacher"] for f in found):
+        mine = [f for f in found if f["teacher"] == tid]
         slots = [f["slot"] for f in mine]
         why = next((f["reason"] for f in mine if f["reason"]), "")
         name, labels = ctx.teacher_name(tid), slot_labels(ctx, slots)

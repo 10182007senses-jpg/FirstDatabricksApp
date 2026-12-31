@@ -17,7 +17,7 @@ PLACEHOLDER = "[[SCHEDULE]]"
 KIND_LABEL = {"notice": "依頼", "addition": "追加依頼", "unplaced": "割り当てなし",
               "declined": "対応日なし",
               # 以前の版で作った下書き(表示だけ)
-              "thanks": "お礼と来月のお願い", "hp": "HP業者への連絡"}
+              "thanks": "お礼と来月のお願い"}
 # 講師の日程を載せる連絡文
 SCHEDULE_KINDS = ("notice", "addition")
 
@@ -25,8 +25,8 @@ SCHEDULE_KINDS = ("notice", "addition")
 @dataclass
 class Message:
     message_id: str
-    teacher_id: str | None  # HP業者宛ては None
-    kind: str  # notice / thanks / hp
+    teacher_id: str | None
+    kind: str  # KIND_LABEL のどれか
     subject: str
     body: str
     status: str = "draft"

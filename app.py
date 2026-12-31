@@ -297,7 +297,7 @@ def next_action(bundle) -> tuple[int, str]:
     if bundle.status == "contacted":
         return 4, "この月の調整は完了しています"
     if bundle.status == "confirmed":
-        return 3, "「③ 連絡文」で下書きを作り、講師とHP業者に送る。送ったら「連絡済」にする"
+        return 3, "「③ 連絡文」で下書きを作り、講師に送る。送ったら「連絡済」にする"
     if not bundle.assignments:
         return 1, "「② 割り当て案」で「割り当て案を作る」を押す"
     must = manager.review(bundle.assignments, bundle.ctx).must
@@ -1123,8 +1123,9 @@ def msg_tab(bundle):
         alert("確定した割り当てと連絡文に食い違いがあります。下書きを作り直してください。", "danger", problems)
     order = {"notice": 0, "addition": 1, "unplaced": 2, "declined": 3}
     items = []
-    for i, m in enumerate(sorted(bundle.messages, key=lambda m: (order.get(m.kind, 9), c.teacher_name(m.teacher_id or "")))):
-        to = "HP業者" if m.kind == "hp" else c.teacher_name(m.teacher_id)
+    drafts = [m for m in bundle.messages if m.kind != "hp"]  # 以前の版が作った HP業者あての下書きは出さない
+    for i, m in enumerate(sorted(drafts, key=lambda m: (order.get(m.kind, 9), c.teacher_name(m.teacher_id or "")))):
+        to = c.teacher_name(m.teacher_id)
         items.append(dmc.AccordionItem([
             dmc.AccordionControl(dmc.Group([
                 dmc.Text(f"{to} 宛て", fw=500, size="sm"),
