@@ -3,6 +3,8 @@
 状態: 承認済み（2026-12-15）／ 作成日: 2026-12-15 ／ 録画: 2027年に延期（完成を優先）
 アイデアの1枚: `docs/ideas/kumit-agent.md`
 
+> **今の状態（2026-12-31）**：チャットと提案は、本番とデモの両方のアプリに入っている。見張りエージェントが動くのはデモだけで、定期実行はせず手動で動かす。作っているうちに変えた点は、下の本文に反映した。
+
 ## 1. 目的
 
 Databricks の担当者に見せる録画デモを作る。担当者はこれを見て、校内イベント「we are tech.c.」に出せるかを判断する。見られるのは「現場の要件を押さえているか」と「流行りの常駐型の AI になっているか」の2点。
@@ -10,12 +12,12 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 作るものは2つ。
 
 1. **常駐エージェント**
-   - Databricks の Job として5分ごとに動き、フォームとメールを見張る
+   - Databricks の Job として動き、フォームとメールを見張る。今は手動で実行する（5分ごとの定期実行もできるが、止めている）
    - 割り当てを変えるものは、すべて「提案」として受け箱に入れる。人が承認したときだけ反映する
    - 反映したものは、1回押せば元に戻せる
    - メールは送らない。割り当ての確定もしない
 2. **AI チャット欄**
-   - いつも画面の右に表示しておく
+   - 画面の右に表示しておく（「×」で閉じられる）
    - 画面を開くと、AI のほうから先に話しかける
    - 提案の説明と承認、人から頼む変更、データへの質問、マスター登録ができる。雑談にも答える
 
@@ -45,8 +47,8 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
   - 日時・教室・先生のどれかを決められないメール
   - 知らない差出人のメール
   - 講師マスターにない名前の回答
-- 本番のスキーマ（`trial_class_scheduler`）のデータは読みも書きもしない
-- 既存のテスト（78件）がすべて通る
+- 見張りエージェントは、本番のスキーマ（`trial_class_scheduler`）のデータを読みも書きもしない
+- テストがすべて通る
 
 ## 2. 機能の分け方
 
@@ -65,7 +67,7 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 2. proposal
 3. agent-core と form-watch
 4. chat-pane（先に話しかける、提案の説明と承認）
-5. mail-watch（教室 → 欠席）
+5. mail-watch（欠席）
 6. chat-pane（人から頼む変更、データへの質問）
 7. chat-pane（マスター登録）
 8. 取り消し、動いていることの表示
@@ -85,16 +87,13 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
   - Job のタスクは同時に5つまで
   - 使用量の上限を超えると、その日（ひどい場合はその月）は計算資源が止まる
 
-これから変えること:
+そのあとで確かめたこと:
 
-- 今の鍵（refresh token）のスコープは `gmail.readonly` だけ。フォームの回答シートを読むために `spreadsheets.readonly` を足し、鍵を作り直す
-
-まだ確かめていないこと（確かめ方は `docs/ideas/kumit-agent.md`）:
-
-- 欠席や施設の連絡を AI が正しく読めるか
-- `solver` で1つの枠だけ代わりを探せるか
-- 取り消しが「承認の直前の状態を保存しておく」で足りるか
-- llama 3.3 70B の tool calling で、頼みを提案に直せるか
+- 鍵（refresh token）は `gmail.readonly` と `spreadsheets.readonly` の2つで、読むだけ。約7日で切れるので、見張りを動かす前に作り直す
+- 欠席の連絡を AI が正しく読める（`tools/check_mail_extract.py`）
+- 1つの枠だけの代わり探しは `scheduler/repair.py` で行う
+- 取り消しは、承認の直前の状態を保存しておけば足りる
+- チャットのモデルは Qwen3.5 122B にした（4.6）
 
 ## 4. 設計
 
@@ -113,14 +112,14 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 
 | 役 | すること | 送り主 | 登録先 |
 |---|---|---|---|
-| 事務役 | 「1/24 の午後、501 で保護者説明会」とメールする | ユーザーの学校のアドレス | `agent_setting.agent_mail_senders` |
+| 事務役 | 先生の欠席をメールで知らせる（台本では使わない） | ユーザーの学校のアドレス | `agent_setting.agent_mail_senders` |
 | 先生役A | フォームに回答し、あとで「1/17 は行けなくなりました」とメールする | ユーザーの普段の Gmail | 架空の先生Aの `teacher.email` |
 | 先生役B | フォームに回答するだけ | フォームのメールアドレス欄に書くアドレス | 架空の先生Bの `teacher.email` |
 
 - **作っている間のテスト**
   - AI の読み取りの確認（文面10通）は送らない。文面をテストの中に置く
   - Job の実物の確認に使う本物のメール2〜3通は、ユーザーが手で送る。Claude が Gmail のツールで普段の Gmail から送る場合は、毎回先に確認をとる
-- **アプリ**：デモ用アプリ `kumit-demo` を作る。`APP_SCHEMA=kumit_demo`。ウェアハウスは本番と同じ `320945be86eabac0` を共有する
+- **アプリ**：デモ用アプリ `kumit-demo`。`APP_SCHEMA=kumit_demo`（`deploy/demo/app.yaml`）。`tools/deploy_demo.sh` で、手元の最新のコミットを置いてデプロイする。ウェアハウスは本番と同じ `320945be86eabac0` を共有する
 - **フォーム**：テスト用 Google アカウントでデモ用の Google フォームを作る
   - 質問の形は本番のフォーム（12月分の回答シートで確認）と同じにする
     - 1列目「メールアドレス」、2列目「講師名をフルネームで記載ください」
@@ -173,7 +172,7 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 
 ### 4.3 agent-core
 
-置き場所は `agent/run.py`。Job は Git の main ブランチから読む。
+置き場所は `agent/run.py`。Job は、`tools/deploy_demo.sh` がワークスペースに置いたファイルを動かす（設定は `deploy/demo/job.json`）。
 
 1回の実行の流れ:
 
@@ -186,8 +185,8 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 
 - **送信しない、確定しない、勝手に反映しない**：Google のスコープは読み取りだけ
 - **推測では提案しない**：AI が失敗したり、JSON が壊れていたり、照らし合わせができなかったときは「要確認」にする
-- **定期実行**：5分ごと。録画のとき以外は止めておく（使用量を守るため）
-- **DB 接続**：今の `DatabricksBackend` を使う。環境変数で `APP_SCHEMA=kumit_demo` を渡す
+- **定期実行**：していない。手動で動かす（使用量を守るため）。録画のときは5分ごとにできる
+- **DB 接続**：今の `DatabricksBackend` を使う。Job の引数 `--schema kumit_demo` で指定する。本番のスキーマを指定すると、動かずに止まる
 
 ### 4.4 form-watch
 
@@ -199,10 +198,10 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 4. 新しい行と直された行を取り込む。照らし合わせられない名前は「要確認」にする
    - 今の `manager.import_availability` は、その月を丸ごと入れ替えるか、足すだけ。先生1人分だけ入れ直す入口を足す
 5. 1件でも取り込めたら、`solver.generate` と `reasons.fill_reasons` で早見表の新しい案を作り、`replace_plan` の提案にする
-   - 提案には、早見表の Excel（`quickref`）と、依頼メールの見本（`messages.build_messages`）を付ける
+   - 提案には、依頼メールの見本（`messages.build_messages`）を付ける。早見表の Excel は、カードのボタンを押したときに作る（`quickref`）
    - すでに確定した月なら、新しい案は作らない。チャットで「確定後に回答が増えました」と知らせるだけにする
 
-フォームの取り込みには AI を使わない。臨時の相談の列（日付の列でない列）だけは、AI に要約させて「要確認」としてチャットに出す。
+フォームの取り込みには AI を使わない。臨時の相談の列（日付の列でない列）の答えは、AI を通さずに「要確認」としてチャットに出す。
 
 ### 4.5 mail-watch
 
@@ -233,7 +232,7 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 
 **表示**
 
-- `dmc.AppShellAside` で、いつも画面の右に置く（幅 380px 程度）。たためる
+- `dmc.AppShellAside` で画面の右に置く。右上の「×」で閉じ、ヘッダーの「AI アシスタントを開く」で開く
 - 画面を開いたら、AI が先に話しかける。中身は、前回見てから何をしたか、未処理の提案が何件、要確認が何件あるか
 - 提案はカードで出す。カードに載せるものは次のとおり
   - 何が変わるか（前と後）
@@ -246,10 +245,11 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 
 | できること | 使うツール | 書き換え |
 |---|---|---|
-| 提案の説明 | `list_proposals` / `get_proposal` | しない |
+| 提案の説明 | `list_proposals` | しない |
 | 提案の承認・却下・取り消し | カードのボタン（AI は呼ばない） | ボタンを押したときだけ |
 | 人から頼む変更 | `propose_assignment_change` | 提案を作るだけ |
-| マスター登録 | `propose_master_row` | 提案を作るだけ |
+| 使えない教室・先生の欠席 | `propose_room_block` / `propose_absence` | 提案を作るだけ |
+| マスター登録 | `propose_new_teacher` / `propose_new_room` | 提案を作るだけ |
 | データへの質問 | `get_plan` / `get_availability` / `get_free_rooms` / `get_masters` / `get_agent_log` | しない |
 | 使い方の説明 | `explain_screen` | しない |
 | 雑談 | なし | しない |
@@ -260,20 +260,20 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 - **理由**：提案や割り当ての理由は、`reasons` の文をそのまま見せる。専用の機能は作らない
 - **名前の扱い**：先生の名前は記号にしてから AI に送り、返事で元に戻す
 - **会話の保存**：画面の `dcc.Store` に置くだけ。DB には残さない
-- **モデル**：`databricks-qwen35-122b-a10b`。T0（2026-12-15）で、頼み方5パターンを4つのモデルで試して決めた
+- **モデル**：`databricks-qwen35-122b-a10b`（`CHAT_ENDPOINT` で替えられる）。開いたときの話しかけだけは `SERVING_ENDPOINT` のモデルを使う。T0（2026-12-15）で、頼み方5パターンを4つのモデルで試して決めた
   - llama 3.3 70B：引数を落とす・文字化けする
   - llama 4 maverick：文字化けする
   - gpt-oss-120b：聞き返すが、データを見に行かない
   - qwen3.5 122B：対象が1つに決まらないときに、先に `get_plan` でデータを見に行く。これがいちばんよい
-- **ツールの呼び出し**：AI がツールを呼び、その結果を AI に返すことを、答えが出るまで最大5回くり返す。今の `llm.LLMClient` に `chat(messages, tools)` を足す
+- **ツールの呼び出し**：AI がツールを呼び、その結果を AI に返すことを、答えが出るまで最大5回くり返す（`llm.LLMClient.chat`）
 - **引数は Python 側で確かめる**：AI が渡した先生名・授業名・教室名は、マスターと照らし合わせて ID に直す。1つに決まらなければ、候補を AI に返して聞き返させる
 
 ### 4.7 動いていることの表示
 
-画面の上に、次の3つを出す。
+チャット欄の上に、次のものを出す。
 
-- 最後に見張った時刻
-- 次に見張る時刻
+- 見張りの状態と、最後に見張った時刻
+- 次に見張る時刻（Job の間隔 `agent_job_minutes` を設定したときだけ）
 - 直近の結果（例：「回答2件・メール1通・提案1件」）
 
 中身は `agent_run` から読む。
@@ -289,7 +289,7 @@ agent_proposal: proposal_id STRING, month STRING,
                 title STRING, reason STRING,
                 changes_json STRING  -- 4.2 の変更の並び
                 findings_json STRING -- ルール違反
-                attachments_json STRING -- Excel の置き場所、依頼メールの見本
+                attachments_json STRING -- 依頼メールの見本など
                 base_hash STRING     -- 作った時点の割り当ての指紋
                 status STRING        -- open / approved / rejected / undone / stale / superseded
                 created_at STRING, decided_at STRING,
@@ -301,20 +301,20 @@ agent_run:      run_id STRING, started_at STRING, finished_at STRING,
                 form_rows INT, mails INT, proposals INT, needs_review INT, error STRING
 ```
 
-早見表の Excel は、Unity Catalog の Volume（`/Volumes/workspace/kumit_demo/files/`）に置く。
+早見表の Excel は保存せず、ダウンロードするときに作る。Volume は使わない。
 
 ## 5. 技術構成
 
-- Python 3.11、Dash 4.5.2、dash-mantine-components 0.15.3（今のまま）
-- Google の API は `urllib` で REST を直接呼ぶ（Job の依存を増やさない）
-- Job の environment は client `"2"`。依存は `databricks-sql-connector`、`databricks-sdk`、`openpyxl`、`requests`
+- Python 3.11、Dash 2.18.1、dash-mantine-components 0.15.3（版は `requirements.txt` で決めている）
+- Google の API は `requests` で REST を直接呼ぶ
+- Job の environment は client `"2"`。依存は `databricks-sql-connector`、`databricks-sdk`、`requests`
 
 ## 6. コマンド
 
 ```
 テスト:       .venv/bin/python -m pytest -q
 ローカル起動: LOCAL_DB_PATH=demo.db DATABRICKS_APP_PORT=8055 .venv/bin/python app.py
-デモデータ:   .venv/bin/python tools/seed_demo.py --target databricks --schema kumit_demo
+デモデータ:   DATABRICKS_CONFIG_PROFILE=kumit .venv/bin/python tools/seed_demo.py --schema kumit_demo --warehouse <ID>
 Job 手動実行: databricks jobs run-now <job_id> --profile kumit
 ```
 
@@ -328,8 +328,9 @@ agent/mail_watch.py     メール → 欠席の提案
 scheduler/proposal.py   提案の作成・承認・却下・取り消し・指紋
 scheduler/repair.py     1つの枠だけ代わりの先生・教室を探す
 scheduler/chat.py       チャットのツール定義と実行
-scheduler/schema.py     agent_proposal / agent_item / agent_run を追加
-app.py                  右のチャット欄、提案カード、動いていることの表示
+scheduler/schema.py     agent_setting / agent_proposal / agent_item / agent_run を追加
+ui_chat.py              右のチャット欄、提案カード、動いていることの表示
+deploy/demo/            デモ用アプリと Job の設定
 tools/seed_demo.py      デモ用データの投入
 tests/test_proposal.py  承認するまで変わらない、取り消すと元に戻る、古い提案は反映しない
 tests/test_agent.py     form_watch / mail_watch（Google と AI は偽物に差し替え）

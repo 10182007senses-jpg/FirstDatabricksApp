@@ -1,4 +1,6 @@
-"""テーブル定義(要件定義書 7章の ER 図に対応)。
+"""テーブル定義。要件定義書 7章の ER 図の16個と、開発中に足した19個。
+
+図と表ごとの説明は docs/architecture/database.md。表を変えたら docs/architecture/make_diagrams.py で図を作り直す。
 
 Databricks(Delta Lake / Unity Catalog)と、ローカル確認用の SQLite の両方で
 同じ定義からテーブルを作ります。
@@ -10,12 +12,18 @@ Databricks(Delta Lake / Unity Catalog)と、ローカル確認用の SQLite の�
 - course_room            : 体験授業一覧の「優先して入れる教室」「予備教室」(ルール一覧 No.1)
 - room_alternative       : 工事中の代わりの教室(ルール一覧 No.4、R11)
 - event                  : 開催日ごとのイベント名(早見表の「イベント名」)
-- sheet_raw              : Apps Script が調整共有シートの行をそのまま書き込む場所
+- course_priority, teacher_priority, key_course, course_conflict : 授業と講師の優先順位、重点授業、同時に入れない授業
+- day_focus              : 開催日ごとに優先して入れたい系統
+- respondent             : 回答した講師(対応日がない講師にもお礼を送るため)
+- history                : 過去の早見表の実績
+- sheet_raw              : Apps Script が調整共有シートの行をそのまま書き込む場所(今は使わない)
 
-ER 図からの追加:
-- week_target      : R6「週ごとの系統の目安」を入力するため
-- app_setting      : Should の重みなどの設定を保存するため
-- availability_raw : Google フォームの回答を Apps Script がそのまま書き込む場所
+そのほかの追加:
+- week_target      : R6「週ごとの系統の目安」を入力するため(day_focus に替えたので、今は使わない)
+- app_setting      : 連絡文のひな形を保存するため
+- availability_raw : Google フォームの回答を Apps Script がそのまま書き込む場所(今は使わない)
+- master_backup    : マスターを前の状態に戻すための控え
+- agent_*          : AI アシスタントと見張りエージェント(spec/SPEC-ai-agent.md)
 - assignment.manual / message.subject, body / assignment_change.* : 画面で使う項目
 """
 from __future__ import annotations
@@ -77,7 +85,7 @@ TABLES: dict[str, list[tuple[str, str]]] = {
         ("change_id", "STRING"), ("adjustment_id", "STRING"), ("assignment_id", "STRING"),
         ("changed_at", "STRING"), ("summary", "STRING"), ("reason", "STRING"),
     ],
-    # ---- ER 図からの追加
+    # ---- そのほかの追加
     "week_target": [
         ("adjustment_id", "STRING"), ("week_key", "STRING"), ("genre_id", "STRING"), ("target_count", "INT"),
     ],

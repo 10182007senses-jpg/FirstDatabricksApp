@@ -4,7 +4,8 @@ env:
   - name: DATABRICKS_WAREHOUSE_ID
     valueFrom: sql-warehouse        # アプリのリソース:SQL ウェアハウス(Can use)
   - name: SERVING_ENDPOINT
-    valueFrom: serving-endpoint     # アプリのリソース:モデルサービングエンドポイント(Can query)。なくても動く
+    valueFrom: serving-endpoint     # アプリのリソース:開いたときの話しかけに使う AI。なくても動く(決まった文になる)
+# チャットの AI は CHAT_ENDPOINT。書かなければ databricks-qwen35-122b-a10b(アプリのリソースに Can query で足しておく)
   - name: APP_CATALOG
     value: workspace
   - name: APP_SCHEMA
