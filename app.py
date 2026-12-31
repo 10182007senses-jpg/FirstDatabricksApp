@@ -260,7 +260,7 @@ def render(tab, year, month, _):
         return alert(f"データを読み込めませんでした:{exc}", "danger"), "", None, False
     color = {"preparing": "gray", "draft": "orange", "confirmed": "teal", "contacted": "blue"}
     badge = dmc.Badge(STATUS_LABEL[bundle.status], color=color[bundle.status], variant="light", radius="sm")
-    return body, badge, progress_bar(bundle), False
+    return body, badge, [software_alert(bundle), progress_bar(bundle)], False
 
 
 # ================================================================ 進み具合と、案を作る前の確認
@@ -304,6 +304,19 @@ def next_action(bundle) -> tuple[int, str]:
     if must:
         return 2, f"必ず守るルールの違反が{len(must)}件あります。「② 割り当て案」で直してから確定する"
     return 2, "「② 割り当て案」で内容を確認し、「この内容で確定する」を押す"
+
+
+def software_alert(bundle):
+    """3月と8月(設定で変えられる)に、教室のソフトの確認をお願いする。全部の教室が済むと消える。"""
+    c, today = bundle.ctx, masters.today_jst()
+    rooms = masters.rooms_to_check(c, today)
+    if not rooms:
+        return None
+    return dmc.Alert([
+        dmc.Text(f"残り{len(rooms)}室:" + "、".join(c.room_name(r) for r in rooms), size="sm"),
+        dmc.Text("「マスター」の「教室」で教室を開き、「入っているソフトを今日確認した」を付けて保存してください。",
+                 size="xs", c="dimmed", mt=2),
+    ], title=f"{today.month}月は、教室のソフトを確認する月です", color="orange", variant="light", radius="md", mb="md")
 
 
 def progress_bar(bundle):
@@ -1215,6 +1228,15 @@ def settings_tab(bundle):
         ], justify="space-between", py=6, style={"borderBottom": f"1px solid {BORDER}"})
         for key, label, hint in SETTING_LABELS
     ]
+    months = s.check_months.split(",") if s.check_months else []
+    rows.append(dmc.Group([
+        dmc.Group([dmc.Text("教室のソフトの確認をお願いする月", size="sm"),
+                   info_tip("この月になると、教室のソフトの確認が済むまで画面の上でお知らせします。空にすると出ません。"),
+                   dmc.Badge("変更済み(初期値 3月・8月)", color="orange", variant="light", size="sm")
+                   if s.check_months != default.check_months else None], gap="xs", style={"flex": 1}),
+        dmc.MultiSelect(id={"type": "setting", "key": "check_months"}, value=months, size="sm", w=220,
+                        data=[{"label": f"{m}月", "value": str(m)} for m in range(1, 13)]),
+    ], justify="space-between", py=6, style={"borderBottom": f"1px solid {BORDER}"}))
     reset = dcc.ConfirmDialogProvider(
         dmc.Button("すべて初期値に戻す", variant="default", size="sm", radius="md"), id="settings-reset",
         message="設定(メールのひな形も)をすべて初期値に戻します。保存していた値は消えます。よろしいですか?")
@@ -1271,11 +1293,14 @@ def default_mail(_):
 def save_settings(_, values, ids):
     s = repo.load_settings()
     for value, i in zip(values, ids):
+        if i["key"] == "check_months":
+            s.check_months = ",".join(sorted(value or [], key=int))
+            continue
         if value in (None, "") or int(value) < 0:
             return alert("空欄または負の値があります。0以上の整数を入れてください。", "danger"), dash.no_update
         setattr(s, i["key"], int(value))
     repo.save_settings(s)
-    return done("設定を保存しました。次に案を作るときから反映されます。")
+    return done("設定を保存しました。")
 
 
 def danger_zone(bundle):

@@ -23,6 +23,11 @@ class MasterError(ValueError):
     """先生に見せる、入力の直してほしいところ。"""
 
 
+def today_jst() -> date:
+    """日本の今日。Databricks の中は UTC で動くので、朝9時まで前の日になるのを防ぐ。"""
+    return date.fromisoformat(now()[:10])
+
+
 # ---------------------------------------------------------------- 並び順
 
 def ordered(rows: list[dict]) -> list[dict]:
@@ -270,7 +275,7 @@ def delete_teacher(repo: Repo, teacher_id: str) -> str:
 
 # ---------------------------------------------------------------- 教室
 
-EMPTY_ROOM = {"name": "", "usable": True, "software": [], "dates": {}, "new_software": "", "confirm": False,
+EMPTY_ROOM = {"name": "", "usable": True, "software": [], "new_software": "", "confirm": False,
               "confirmed": "", "alternatives": [], "alt_until": "", "alt_note": ""}
 
 
@@ -290,7 +295,7 @@ def _date(text) -> date | None:
 
 
 def room_detail(repo: Repo, room_id: str) -> dict:
-    """教室1つ分の設定。dates はソフトごとの {from, to}(入れ替えの予定があるときだけ入る)。"""
+    """教室1つ分の設定。"""
     row = _find(repo, "room", room_id, "教室")
     names = {s["software_id"]: s["name"] for s in repo.read("software")}
     soft = sorted(repo.read("room_software", "room_id = ?", [room_id]),
@@ -300,7 +305,6 @@ def room_detail(repo: Repo, room_id: str) -> dict:
     return {
         "name": row["name"], "usable": row["usable"] is not False,
         "software": list(dict.fromkeys(r["software_id"] for r in soft)),
-        "dates": {r["software_id"]: {"from": _iso(r["valid_from"]), "to": _iso(r["valid_to"])} for r in soft},
         "new_software": "", "confirm": False,
         "confirmed": "" if not checked else "まだ確認していないソフトがあります" if None in checked
                      else f"最後に確認した日:{min(checked).isoformat()}",
@@ -311,7 +315,7 @@ def room_detail(repo: Repo, room_id: str) -> dict:
 
 def save_room(repo: Repo, room_id: str | None, new: dict, today: date | None = None) -> str:
     """教室1つ分をまとめて保存する。new_software は一覧にないソフトの名前(「、」区切り)。"""
-    today = today or date.today()
+    now_day = today or today_jst()
     new = {**EMPTY_ROOM, **new}
     new["name"] = " ".join(str(new["name"] or "").split())
     new["alt_note"] = str(new["alt_note"] or "").strip()
@@ -331,15 +335,11 @@ def save_room(repo: Repo, room_id: str | None, new: dict, today: date | None = N
             added.append({"software_id": sid, "name": name})
         if sid not in software:
             software.append(sid)
-    dates = {s: (new["dates"] or {}).get(s) or {} for s in software}
-    dates = {s: {k: _iso(_date(d.get(k))) for k in ("from", "to")} for s, d in dates.items()}
     new["alt_until"] = _iso(_date(new["alt_until"]))
-    if any(d["from"] and d["to"] and d["from"] > d["to"] for d in dates.values()):
-        raise MasterError("ソフトの「使える期間」は、終わりの日を始まりの日より後にしてください")
 
     old = room_detail(repo, room_id) if room_id else EMPTY_ROOM
     base_changed = room_id is None or (new["name"], new["usable"]) != (old["name"], old["usable"])
-    soft_changed = bool(added) or new["confirm"] or set(software) != set(old["software"]) or dates != old["dates"]
+    soft_changed = bool(added) or new["confirm"] or set(software) != set(old["software"])
     alt_keys = ("alternatives", "alt_until", "alt_note")
     alt_changed = any((new[k] or type(old[k])()) != old[k] for k in alt_keys)
     if not (base_changed or soft_changed or alt_changed):
@@ -352,9 +352,9 @@ def save_room(repo: Repo, room_id: str | None, new: dict, today: date | None = N
         repo.insert("software", added)
         before = {r["software_id"]: r["confirmed_on"] for r in repo.read("room_software", "room_id = ?", [rid])}
         repo.replace("room_software", [
-            {"room_id": rid, "software_id": s, "valid_from": _date(d["from"]), "valid_to": _date(d["to"]),
-             "confirmed_on": today if new["confirm"] or s not in before else before[s]}
-            for s, d in dates.items()], "room_id = ?", [rid])
+            {"room_id": rid, "software_id": s, "valid_from": None, "valid_to": None,
+             "confirmed_on": now_day if new["confirm"] or s not in before else before[s]}
+            for s in software], "room_id = ?", [rid])
     if alt_changed:
         kept = {r["alt_room_id"]: r for r in repo.read("room_alternative", "room_id = ?", [rid])}
         same = (new["alt_until"] or "", new["alt_note"]) == (old["alt_until"], old["alt_note"])
@@ -363,6 +363,15 @@ def save_room(repo: Repo, room_id: str | None, new: dict, today: date | None = N
             {"room_id": rid, "alt_room_id": a, "valid_until": _date(new["alt_until"]), "note": new["alt_note"]}
             for a in new["alternatives"]], "room_id = ?", [rid])
     return rid
+
+
+def rooms_to_check(ctx: Context, today: date) -> list[str]:
+    """ソフトの確認をお願いする月に、今月まだ確認していない教室。ほかの月は空。使わない教室とソフトのない教室は数えない。"""
+    if str(today.month) not in ctx.settings.check_months.split(","):
+        return []
+    first = today.replace(day=1)
+    late = {rs.room_id for rs in ctx.room_software if rs.confirmed_on is None or rs.confirmed_on < first}
+    return sorted(late & set(ctx.rooms), key=ctx.room_name)
 
 
 def delete_room(repo: Repo, room_id: str) -> str:

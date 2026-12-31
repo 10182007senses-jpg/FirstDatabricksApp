@@ -22,7 +22,7 @@ log = logging.getLogger("ui_masters")
 PORTAL = {"withinPortal": True}
 # 値を value 以外の名前で持つ欄
 PROPS = {"key": "checked", "active": "checked", "usable": "checked", "confirm": "checked",
-         "dates": "data", "items": "data", "confirmed": "children"}
+         "items": "data", "confirmed": "children"}
 
 
 @dataclass
@@ -46,7 +46,7 @@ EDITORS = {
     "teacher": Editor("講師", ["name", "active", "email", "courses"],
                       masters.EMPTY_TEACHER, masters.teacher_detail, masters.save_teacher, masters.delete_teacher,
                       {"courses": "course"}),
-    "room": Editor("教室", ["name", "usable", "software", "new_software", "dates", "confirm", "confirmed",
+    "room": Editor("教室", ["name", "usable", "software", "new_software", "confirm", "confirmed",
                           "alternatives", "alt_until", "alt_note"],
                    masters.EMPTY_ROOM, masters.room_detail, masters.save_room, masters.delete_room,
                    {"software": "software", "alternatives": "room"},
@@ -120,8 +120,9 @@ def room_list(repo: Repo, bundle):
     for a in c.room_alternatives:
         until = f"({a.valid_until.month}/{a.valid_until.day}まで)" if a.valid_until else ""
         alts.setdefault(a.room_id, []).append(c.room_name(a.alt_room_id) + until)
+    check = set(masters.rooms_to_check(c, masters.today_jst()))
     rows = [[(r["room_id"], r["name"]), "、".join(sorted(soft.get(r["room_id"], ()))) or "—",
-             "、".join(alts.get(r["room_id"], ())) or "—", ["いつも使わない"] if r["usable"] is False else []]
+             "、".join(alts.get(r["room_id"], ())) or "—", ["いつも使わない"] if r["usable"] is False else ["ソフト未確認"] if r["room_id"] in check else []]
             for r in masters.ordered(repo.read("room"))]
     return _list("room", ("教室", "入っているソフト", "代わりの教室"), rows)
 
@@ -187,10 +188,6 @@ def _select(id_, label, **kw):
                       nothingFoundMessage="見つかりません", **kw)
 
 
-def _date(id_, label, value="", **kw):
-    return dmc.TextInput(id=id_, label=label, value=value, placeholder="2027-02-28", size="sm", **kw)
-
-
 def course_modal():
     return _modal(
         "course",
@@ -234,17 +231,12 @@ def room_modal():
                    label=_label("使う", "外すと、どの月の割り当てにも使いません(「① 準備」の「いつも使わない教室」と同じです)。")),
         _multi("room", "software", "入っているソフト", "授業に必要なソフトが全部入っている教室にだけ、その授業が入ります。"),
         _text("room", "new_software", "一覧にないソフトを足す", placeholder="例:Blender、Unity"),
-        dcc.Store(id="room-dates"),
-        dmc.Accordion(dmc.AccordionItem([
-            dmc.AccordionControl("ソフトの使える期間(入れ替えの予定があるときだけ)"),
-            dmc.AccordionPanel(html.Div(id="room-periods")),
-        ], value="periods"), variant="contained", radius="md"),
         dmc.Group([dmc.Checkbox(id="room-confirm", label="入っているソフトを今日確認した", size="sm"),
                    dmc.Text(id="room-confirmed", size="xs", c="dimmed")], gap="md"),
         dmc.Divider(),
         _multi("room", "alternatives", "代わりの教室", "工事などで使えないとき、この教室の授業を入れてよい教室です。"
                                                   "ここに選んだ教室は、代わりとしてだけ使います。"),
-        dmc.Group([_date("room-alt_until", "代わりに使う期限"), _text("room", "alt_note", "メモ")], grow=True),
+        dmc.Group([_text("room", "alt_until", "代わりに使う期限", placeholder="2027-02-28"), _text("room", "alt_note", "メモ")], grow=True),
     )
 
 
@@ -295,16 +287,6 @@ def options(repo: Repo, table: str, skip: str | None = None) -> list[dict]:
             for r in rows if r[f"{table}_id"] != skip]
 
 
-def period_rows(software: list[str], dates: dict, names: dict[str, str]):
-    if not software:
-        return dmc.Text("先に、入っているソフトを選んでください。", size="sm", c="dimmed")
-    return dmc.Stack([dmc.Group([
-        dmc.Text(names.get(s, s), size="sm", w=140),
-        *[_date({"type": "room-date", "s": s, "k": k}, label, (dates.get(s) or {}).get(k) or "", w=150)
-          for k, label in (("from", "使い始める日"), ("to", "使い終わる日"))],
-    ], align="flex-end", gap="sm") for s in software], gap="xs")
-
-
 def rank_rows(items: list[dict], names: dict[str, str]):
     """優先順の1行ずつ。▲▼ で動かし、× で外す。"""
     if not items:
@@ -333,7 +315,6 @@ def rank_rows(items: list[dict], names: dict[str, str]):
 def register(app: dash.Dash, repo: Repo, done) -> None:
     for kind in EDITORS:
         _register_editor(app, repo, done, kind)
-    _register_room(app)
     _register_genre(app, repo)
     _register_restore(app, repo, done)
 
@@ -402,25 +383,6 @@ def _register_editor(app, repo, done, kind) -> None:
             return False, None, *done(f"「{new['name'].strip()}」を保存しました。次に案を作るときから使います。")
         except Exception as exc:  # 入力した内容が消えないよう、画面は閉じない
             return True, _problem(exc), dash.no_update, dash.no_update
-
-
-def _register_room(app) -> None:
-    @app.callback(Output("room-periods", "children"), Input("room-software", "value"),
-                  State("room-dates", "data"), State("room-software", "data"), prevent_initial_call=True)
-    def show_periods(software, dates, choices):
-        return period_rows(software or [], dates or {}, {o["value"]: o["label"] for o in choices or []})
-
-    @app.callback(Output("room-dates", "data", allow_duplicate=True),
-                  Input({"type": "room-date", "s": ALL, "k": ALL}, "value"),
-                  State({"type": "room-date", "s": ALL, "k": ALL}, "id"), State("room-dates", "data"),
-                  prevent_initial_call=True)
-    def keep_periods(values, ids, dates):
-        new = {s: dict(d) for s, d in (dates or {}).items()}
-        for v, i in zip(values, ids):
-            new.setdefault(i["s"], {"from": "", "to": ""})[i["k"]] = v or ""
-        if new == (dates or {}):  # 欄を描き直しただけ
-            raise PreventUpdate
-        return new
 
 
 def _register_genre(app, repo) -> None:

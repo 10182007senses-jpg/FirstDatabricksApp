@@ -183,7 +183,7 @@ def test_teacher_in_use_is_not_deleted(repo):
         masters.delete_teacher(repo, repo.read("availability")[0]["teacher_id"])
 
 
-def test_room_software_dates_and_alternatives(repo):
+def test_room_software_and_alternatives(repo):
     today = date(2026, 12, 31)
     rid = next(r["room_id"] for r in repo.read("room_software"))
     other = next(r["room_id"] for r in repo.read("room") if r["room_id"] != rid)
@@ -191,12 +191,11 @@ def test_room_software_dates_and_alternatives(repo):
     d = masters.room_detail(repo, rid)
     s0 = d["software"][0]
     masters.save_room(repo, rid, {**d, "name": "工作室", "new_software": "Blender、 My Tool",
-                                  "dates": {s0: {"from": "", "to": "2027-02-28"}},
                                   "alternatives": [other], "alt_until": "2027/3/31", "alt_note": "工事"}, today)
     after = masters.room_detail(repo, rid)
     names = {s["software_id"]: s["name"] for s in repo.read("software")}
     assert {"Blender", "My Tool"} <= {names[s] for s in after["software"]}
-    assert after["dates"][s0]["to"] == "2027-02-28" and after["alt_until"] == "2027-03-31"
+    assert after["alt_until"] == "2027-03-31"
     rows = {r["software_id"]: r for r in repo.read("room_software", "room_id = ?", [rid])}
     assert rows[s0]["confirmed_on"] == date(2026, 11, 1)  # 前からあるソフトの確認日は変えない
     assert all(r["confirmed_on"] == today for s, r in rows.items() if s not in d["software"])
@@ -204,8 +203,7 @@ def test_room_software_dates_and_alternatives(repo):
     assert rid in ctx.dedicated_rooms and ctx.room_name(rid) == "工作室"  # 専用の教室の印は消えない
     masters.save_room(repo, rid, {**after, "confirm": True}, today)
     assert {r["confirmed_on"] for r in repo.read("room_software", "room_id = ?", [rid])} == {today}
-    for bad in ({"alternatives": [rid]}, {"dates": {s0: {"from": "2027-03-01", "to": "2027-02-01"}}},
-                {"alt_until": "来月"}, {"dates": {s0: {"from": "2027-02-30", "to": ""}}}):
+    for bad in ({"alternatives": [rid]}, {"alt_until": "来月"}, {"alt_until": "2027-02-30"}):
         with pytest.raises(masters.MasterError):
             masters.save_room(repo, rid, {**after, **bad}, today)
 
@@ -258,3 +256,36 @@ def test_load_masters_tool(tmp_path, monkeypatch):
     r = Repo(SqliteBackend(db))
     assert [c["name"] for c in masters.ordered(r.read("course"))] == ["ゲーム制作体験", "手描きイラスト体験", "ロボット体験"]
     assert [b["initial"] for b in masters.list_backups(r)] == [True]
+
+
+def test_software_check_alert(tmp_path, monkeypatch):
+    """3月と8月だけ出て、教室を確認するたびに減り、全部済むと消える。月は設定で変えられる。"""
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "ui.db"))
+    monkeypatch.delenv("DATABRICKS_WAREHOUSE_ID", raising=False)
+    sys.modules.pop("app", None)
+    mod = importlib.import_module("app")
+    repo = mod.repo
+    sample_data.seed_masters(repo, confirmed_on=date(2027, 2, 28))
+
+    def shown(day):
+        monkeypatch.setattr(masters, "today_jst", lambda: day)
+        return "教室のソフトを確認する月" in str(mod.render("plan", "2027", "5", 0)[2])
+
+    march = date(2027, 3, 1)
+    assert [shown(date(2027, m, 1)) for m in range(1, 13)] == [m in (3, 8) for m in range(1, 13)]
+    assert "ソフト未確認" in str(mod.ui_masters.room_list(repo, repo.load(MONTH)) if shown(march) else "")
+    rooms = masters.rooms_to_check(repo.load(MONTH).ctx, march)
+    masters.save_room(repo, rooms[0], {**masters.room_detail(repo, rooms[0]), "usable": False})  # 使わない教室は数えない
+    for r in rooms[1:]:
+        assert shown(march)
+        masters.save_room(repo, r, {**masters.room_detail(repo, r), "confirm": True})
+    assert not shown(date(2027, 3, 31)) and shown(date(2027, 8, 1))  # 8月にはもう一度お願いする
+
+    s = repo.load_settings()
+    assert s.check_months == "3,8"
+    s.check_months = "4"
+    repo.save_settings(s)
+    assert shown(date(2027, 4, 1)) and not shown(date(2027, 8, 1))
+    s.check_months = ""
+    repo.save_settings(s)
+    assert repo.load_settings().check_months == "" and not any(shown(date(2027, m, 1)) for m in range(1, 13))

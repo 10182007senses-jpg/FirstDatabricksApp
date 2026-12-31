@@ -128,12 +128,15 @@ class Settings:
     # 授業の数が多い系統(クリエイター)が偏らないよう、その日に優先する系統でなければ1日に入れる数の上限。0 = 上限なし
     creator_day_max: int = 5
 
+    # 教室のソフトの確認をお願いする月(カンマ区切り。空なら出さない)。入れ替えのある3月と8月
+    check_months: str = "3,8"
+
     # 依頼メールのひな形(空なら messages.py の標準の文面)。{月} {先生名} {差出人} {日程} を差し込む
     mail_subject: str = ""
     mail_body: str = ""
 
     INT_FIELDS = ("stale_days", "reserve_rooms", "creator_day_max")
-    STR_FIELDS = ("mail_subject", "mail_body")
+    STR_FIELDS = ("mail_subject", "mail_body", "check_months")
 
 
 @dataclass
