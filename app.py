@@ -1116,7 +1116,7 @@ def msg_tab(bundle):
     if bundle.status not in ("confirmed", "contacted"):
         return alert("連絡文は、「② 割り当て案」で割り当てを確定してから作ります。", "info")
     controls = dmc.Group([
-        dmc.TextInput(id="msg-sender", placeholder="差出人の名前(例:竹内)", size="sm", w=220),
+        dmc.TextInput(id="msg-sender", placeholder="差出人の名前(例:山田)", size="sm", w=220),
         button("連絡文の下書きを作る", "msg-create", primary=True),
         button("送信が済んだら「連絡済」にする", "msg-sent",
                disabled=not bundle.messages or bundle.status == "contacted"),
