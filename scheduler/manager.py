@@ -385,7 +385,7 @@ def default_conflicts(courses: list[dict]) -> list[dict]:
 
 def import_masters(repo: Repo, course_rows: list[list], room_rows: list[list],
                    priority_rows: list[list] | None = None) -> tuple[dict[str, int], list[str]]:
-    existing = {t: repo.read(t) for t in ("course", "teacher", "genre")}
+    existing = {t: repo.read(t) for t in ("course", "teacher", "genre", "room")}
     result = sheet_import.parse_shared_sheet(course_rows, room_rows, existing)
     for table, rows in result.tables.items():
         repo.replace(table, rows)

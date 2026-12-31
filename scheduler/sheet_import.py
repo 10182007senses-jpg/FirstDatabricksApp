@@ -128,6 +128,8 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
 
     # ---- 教室とソフト
     rooms, room_software, software = [], [], {}
+    turned_off = {r["room_id"] for r in existing.get("room", []) if r["usable"] is False}
+    kept_off = []
     h = find_header(room_rows)
     for row in room_rows[h + 1:]:
         name = norm(cell(row, 1))
@@ -136,7 +138,9 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
         spec = norm(cell(row, 2))
         usable = spec != "使用しない"
         rid = stable_id("r", name)
-        rooms.append({"room_id": rid, "name": name, "usable": usable,
+        if usable and rid in turned_off:  # 画面で「いつも使わない」にした教室は、取り込み直しても使わないまま
+            kept_off.append(name)
+        rooms.append({"room_id": rid, "name": name, "usable": usable and rid not in turned_off,
                       "only_listed": spec.endswith("のみ使用") or name in DEDICATED_ROOMS})
         if not usable or spec.endswith("のみ使用"):
             continue  # 「機械工作のみ使用」のように、ソフトではなく用途が書かれている
@@ -145,6 +149,9 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
             software.setdefault(sid, soft)
             room_software.append({"room_id": rid, "software_id": sid, "valid_from": None, "valid_to": None,
                                   "confirmed_on": date.today()})
+    if kept_off:
+        notes.append("「いつも使わない教室」のままにしました:" + "、".join(kept_off)
+                     + "。使うときは「① 準備」の「使えない教室」で外してください")
     room_by_name = {r["name"]: r["room_id"] for r in rooms}
     room_soft_ids = {r["software_id"] for r in room_software}
 

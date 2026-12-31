@@ -209,3 +209,39 @@ def test_plan_tab_shows_only_what_is_needed(app_module):
     mod.repo.save_assignments(month, broken)
     found = rules.check_must(broken, b.ctx)
     assert found and "必ず守るルールの違反" in body() and found[0].message in body()
+
+
+def test_rooms_always_off(app_module):
+    """「いつも使わない教室」は案に使われず、今の案で使っていれば違反になり、外すと戻る。"""
+    from dash.exceptions import PreventUpdate
+
+    from scheduler import manager, rules, sample_data
+
+    mod, month = app_module, "2026-12"
+    sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
+    sample_data.seed_month(mod.repo, month)
+    manager.create_plan(mod.repo, month)
+    room = mod.repo.load(month).assignments[0].room_id
+    name = mod.repo.load(month).ctx.room_name(room)
+
+    mod.save_rooms_off({room})
+    b = mod.repo.load(month)
+    assert room not in b.ctx.rooms and b.ctx.room_name(room) == name  # 前の案や過去の月でも名前は出る
+    found = [f for f in rules.check_must(b.assignments, b.ctx) if "いつも使わない教室" in f.message]
+    assert found and name in found[0].message
+    body = str(mod.render("prep", "2026", "12", 0)[0])
+    assert "いつも使わない教室" in body and room in body
+
+    manager.create_plan(mod.repo, month)
+    b = mod.repo.load(month)
+    assert b.assignments and room not in {a.room_id for a in b.assignments}
+    assert not rules.check_must(b.assignments, b.ctx)
+
+    with pytest.raises(PreventUpdate):  # 画面を作り直しただけでは「変更あり」にならない
+        mod.mark_rooms_off_dirty([room], [room])
+    assert mod.mark_rooms_off_dirty([], [room]) is True
+    with pytest.raises(ValueError):
+        mod.save_rooms_off({r["room_id"] for r in mod.repo.read("room")})
+
+    mod.save_rooms_off(set())
+    assert room in mod.repo.load(month).ctx.rooms

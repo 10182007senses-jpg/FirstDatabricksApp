@@ -298,7 +298,9 @@ class Repo:
         for r in self.read("course_software"):
             ctx.course_software.setdefault(r["course_id"], set()).add(r["software_id"])
         for r in self.read("room"):
-            if r["usable"] is not False:  # 教室シートで「使用しない」の教室は割り当てに使わない
+            if r["usable"] is False:  # いつも使わない教室(教室シートの「使用しない」か、画面で選んだもの)
+                ctx.unused_rooms[r["room_id"]] = r["name"]
+            else:
                 ctx.rooms[r["room_id"]] = r["name"]
                 if r.get("only_listed"):
                     ctx.dedicated_rooms.add(r["room_id"])

@@ -67,6 +67,20 @@ def test_parse_shared_sheet_builds_masters():
     assert any("ロボットキット" in n for n in res.notes)  # 教室シートにない機材は判定できないと知らせる
 
 
+def test_reimport_keeps_rooms_turned_off(repo):
+    """画面で「いつも使わない」にした教室は、調整共有シートを取り込み直しても使わないまま。"""
+    manager.import_masters(repo, COURSE_ROWS, ROOM_ROWS)
+    r101 = sheet_import.stable_id("r", "101")
+    before = [r for r in repo.read("room_software") if r["room_id"] == r101]
+    repo.replace("room", [{**r, "usable": r["usable"] and r["room_id"] != r101} for r in repo.read("room")])
+    _, notes = manager.import_masters(repo, COURSE_ROWS, ROOM_ROWS)
+    usable = {r["name"]: r["usable"] for r in repo.read("room")}
+    assert usable["101"] is False and usable["102"] is True and usable["202"] is False
+    note = next(n for n in notes if "いつも使わない教室" in n)
+    assert "101" in note and "202" not in note  # シートで「使用しない」の教室は知らせない
+    assert len([r for r in repo.read("room_software") if r["room_id"] == r101]) == len(before)
+
+
 def test_reimport_keeps_genre_and_deactivates_missing_teacher(repo):
     manager.import_masters(repo, COURSE_ROWS, ROOM_ROWS)
     rows = repo.read("course")

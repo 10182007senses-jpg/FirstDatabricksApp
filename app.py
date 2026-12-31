@@ -636,12 +636,23 @@ def block_card(bundle):
             "day": {"clearable": False, "options": [{"label": f"{d.month}/{d.day}({WEEKDAYS[d.weekday()]})", "value": d.isoformat()}
                                 for d in days]},
             "period": {"clearable": False, "options": [{"label": v, "value": v} for v in ("午前", "午後", "終日")]},
-            "room_id": {"clearable": False, "options": [{"label": n, "value": r} for r, n in sorted(c.rooms.items(), key=lambda x: x[1])]},
+            "room_id": {"clearable": False, "options": [{"label": n, "value": r} for r, n in sorted(
+                [*c.rooms.items(), *((r, f"{n}(いつも使わない)") for r, n in c.unused_rooms.items())], key=lambda x: x[1])]},
         },
         **TABLE_STYLE,
     )
+    off = sorted(c.unused_rooms, key=c.room_name)
+    always = dmc.MultiSelect(
+        id="rooms-off", value=off, searchable=True, clearable=True, size="sm", maw=560, mb="md",
+        placeholder=None if off else "教室を選ぶ", nothingFoundMessage="教室がありません",
+        data=[{"label": n, "value": r} for r, n in sorted({**c.rooms, **c.unused_rooms}.items(), key=lambda x: x[1])],
+        label=dmc.Group([dmc.Text("いつも使わない教室", size="sm", fw=500),
+                         info_tip("ここで選んだ教室は、どの月の割り当てにも使いません。外すとまた使います。")], gap=4))
     return section(
-        "使えない教室・日時",
+        "使えない教室",
+        dcc.Store(id="rooms-off-saved", data=off),
+        always,
+        dmc.Text("この月だけ使えない日", size="sm", fw=500, mb=4),
         table,
         dmc.Group([button("行を追加", "blocks-add"), button("使えない教室を保存", "blocks-save", primary=True)],
                   gap="xs", mt="sm"),
@@ -659,11 +670,31 @@ def add_block_row(n, data):
     return (data or []) + [{"day": None, "period": "終日", "room_id": None, "reason": ""}], True
 
 
-@app.callback(*NOTICE, Input("blocks-save", "n_clicks"), State("blocks-table", "data"), *MONTH_STATE,
-              prevent_initial_call=True)
+@app.callback(Output("dirty", "data", allow_duplicate=True), Input("rooms-off", "value"),
+              State("rooms-off-saved", "data"), prevent_initial_call=True)
+def mark_rooms_off_dirty(value, saved):
+    """画面を作り直したときにも呼ばれるので、保存してある内容と違うときだけ「変更あり」にする。"""
+    if set(value or []) == set(saved or []):
+        raise PreventUpdate
+    return True
+
+
+def save_rooms_off(off: set[str]) -> None:
+    """いつも使わない教室を、教室マスターの「使う」に書く。"""
+    rows = repo.read("room")
+    if rows and all(r["room_id"] in off for r in rows):
+        raise ValueError("すべての教室を「いつも使わない」にはできません。使う教室を1つは残してください")
+    new = [{**r, "usable": r["room_id"] not in off} for r in rows]
+    if any((a["usable"] is not False) != b["usable"] for a, b in zip(rows, new)):
+        repo.replace("room", new)
+
+
+@app.callback(*NOTICE, Input("blocks-save", "n_clicks"), State("blocks-table", "data"), State("rooms-off", "value"),
+              *MONTH_STATE, prevent_initial_call=True)
 @action
-def save_blocks(_, data, year, month):
+def save_blocks(_, data, off, year, month):
     mk = month_key(year, month)
+    save_rooms_off(set(off or []))
     slots = repo.load(mk).ctx.slots
     blocks, skipped = {}, 0
     for row in data or []:
@@ -678,7 +709,7 @@ def save_blocks(_, data, year, month):
                 blocks[(row["room_id"], sid)] = (row.get("reason") or "").strip()
     repo.save_room_blocks(mk, blocks)
     notes = [f"日付か教室が空の行を{skipped}件読み飛ばしました"] if skipped else None
-    return done(f"使えない教室を{len(blocks)}枠分保存しました。", notes=notes)
+    return done(f"保存しました。いつも使わない教室:{len(off or [])}室、この月だけ使えない日:{len(blocks)}枠分", notes=notes)
 
 
 # ================================================================ ② 割り当て案
@@ -738,7 +769,7 @@ def plan_tab(bundle):
         check,
         buttons,
         alert("確定済みです。直す場合は「確定を解除」を押してください。", "success") if locked else None,
-        violations_block(must),
+        None if locked else violations_block(must),
         section("割り当て表(早見表)", views,
                 hint="出力する早見表と同じ形です。授業のマスを押すと、授業・講師・教室・時間帯を直したり消したりできます。"
                      "空いているマスや右の講師名を押すと、その日に授業を足せます。"
