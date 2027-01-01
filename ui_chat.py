@@ -19,7 +19,7 @@ import dash_mantine_components as dmc
 from dash import ALL, Input, Output, State, ctx, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import chat, proposal, quickref
+from scheduler import agent_job, chat, proposal, quickref
 from scheduler.data_access import Repo
 from scheduler.models import PERIOD_LABEL, WEEKDAYS
 from ui_icons import count_chip, icon
@@ -297,8 +297,8 @@ def proposal_card(p: dict, bundle, confirm_pending: str | None):
     ], withBorder=True, radius="md", p="sm", mb="sm", **{"aria-label": f"提案:{p['title']}"})
 
 
-def thinking_bubble():
-    return dmc.Paper(dmc.Group([dmc.Loader(size="xs", type="dots"), dmc.Text(THINKING, size="sm", c="dimmed")], gap=8),
+def thinking_bubble(text: str | None = None):
+    return dmc.Paper(dmc.Group([dmc.Loader(size="xs", type="dots"), dmc.Text(text or THINKING, size="sm", c="dimmed")], gap=8),
                      radius="md", p="sm", mb="sm", bg="#f4f6fa", mr=20, **{"aria-label": "AI が考え中", "aria-busy": "true"})
 
 
@@ -337,7 +337,7 @@ def panel(repo: Repo, month: str, confirm_pending: str | None = None, history: l
             dmc.Text(it["summary"], size="sm", style={"flex": 1}),
             dmc.Button("確認した", id={"type": "item-done", "key": it["item_key"].encode().hex()}, size="xs", variant="subtle", color="gray"),
         ], align="flex-end", wrap="nowrap", gap=6), withBorder=True, radius="md", p="sm", mb="sm"))
-    items += [thinking_bubble() if h.get("pending") else bubble(h["role"], h["content"]) for h in (history or [])]
+    items += [thinking_bubble(h["content"]) if h.get("pending") else bubble(h["role"], h["content"]) for h in (history or [])]
     items += [proposal_card(p, b, confirm_pending) for p in reversed(opens)]
     if last:
         items.append(dmc.Group([
@@ -454,24 +454,22 @@ def handle_send(repo: Repo, month: str, text: str, history: list[dict], client) 
 
 WAIT_LIMIT = 240  # 秒。これを過ぎたら待つのをやめる
 THINKING = "考え中…"
+WATCH_LIMIT = 900  # 秒。見張りの終わりを待つ長さ
+WATCH_EVERY = 5  # 秒。見張りが終わったかを確かめる間隔
+WATCHING = "フォームとメールを確認しています…"
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
 
 
-def start_send(repo: Repo, month: str, text: str, history: list[dict], client) -> tuple[list[dict], str | None]:
-    """送った文と「考え中」の吹き出しを足した会話と、裏で動く仕事の ID を返す。"""
-    text = (text or "").strip()
-    if not text:
-        return history, None
+def _start_work(work, limit: int | None = None) -> str:
+    """work() を裏で動かし、仕事の ID を返す。work は {"text", "created"} を返す。"""
     job_id = uuid.uuid4().hex
-    base = [h for h in (history or []) if not h.get("pending")] + [{"role": "user", "content": text}]
     with _jobs_lock:
-        _jobs[job_id] = {"done": False, "started": time.time()}
+        _jobs[job_id] = {"done": False, "started": time.time(), "limit": limit}
 
-    def work():
+    def body():
         try:
-            out = chat.ask(repo, month, base[-HISTORY_LIMIT:], client)
-            result = {"text": out["text"], "created": len(out["created"])}
+            result = work()
         except Exception as exc:  # 裏で落ちても、画面には理由を出す
             log.warning("チャットの処理に失敗しました: %s", exc)
             result = {"text": f"⚠ 処理に失敗しました:{exc}", "created": 0}
@@ -479,7 +477,48 @@ def start_send(repo: Repo, month: str, text: str, history: list[dict], client) -
             if job_id in _jobs:  # 待つのをやめたあとに終わった仕事は捨てる
                 _jobs[job_id].update(result, done=True)
 
-    threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=body, daemon=True).start()
+    return job_id
+
+
+def watch_run(repo: Repo, month: str, job, run_id: int, since: str, client) -> dict:
+    """見張りが終わるのを待ち、結果を話す文にする。"""
+    end = time.time() + WATCH_LIMIT
+    while (ok := job.result(run_id)) is None and time.time() < end:
+        time.sleep(WATCH_EVERY)
+    if ok is None:
+        return {"text": "⚠ 見張りに時間がかかっています。少し待ってから、画面を開き直してください。", "created": 0}
+    repo.forget()  # 見張りは別の場所で書くので、覚えている月のデータを読み直す
+    r = last_run(repo)
+    if r and r["started_at"]:  # 頼む前から動いていた見張りなら、その始まりからの分を話す
+        since = min(since, r["started_at"])
+    found = bool(activity(repo, month, since)["items"])
+    if found:
+        text = news_text(repo, month, since, client)
+    else:
+        text = "確認が終わりました。新しい回答やメールはありませんでした。" if ok else ""
+    if not ok:
+        text = f"{text}\n\n{agent_job.FAILED}".strip()
+    # いま伝えた動きを、定期の確認でもう一度話さないための目印
+    return {"text": text, "created": 1, "marker": {"month": month, "key": marker(repo, month), "at": proposal.now()}}
+
+
+def start_send(repo: Repo, month: str, text: str, history: list[dict], client, job=None) -> tuple[list[dict], str | None]:
+    """送った文と「考え中」の吹き出しを足した会話と、裏で動く仕事の ID を返す。"""
+    text = (text or "").strip()
+    if not text:
+        return history, None
+    base = [h for h in (history or []) if not h.get("pending")] + [{"role": "user", "content": text}]
+
+    def work():
+        since = proposal.now()
+        out = chat.ask(repo, month, base[-HISTORY_LIMIT:], client, job)
+        result = {"text": out["text"], "created": len(out["created"])}
+        if out["run_id"] is not None:  # 見張りを動かした。返事を出したあと、終わるのを続けて待つ
+            result["next"] = _start_work(lambda: watch_run(repo, month, job, out["run_id"], since, client), WATCH_LIMIT)
+        return result
+
+    job_id = _start_work(work)
     shown = list(history or []) + [{"role": "user", "content": text},
                                    {"role": "assistant", "content": THINKING, "pending": job_id}]
     return shown, job_id
@@ -494,13 +533,16 @@ def check_send(job_id: str | None, history: list[dict]) -> tuple[list[dict] | No
     if not job:  # アプリが再起動して仕事が消えた
         job = {"done": True, "text": "⚠ 返事を受け取れませんでした(アプリが再起動しました)。もう一度送ってください。", "created": 0}
     elif not job["done"]:
-        if time.time() - job["started"] < WAIT_LIMIT:
+        if time.time() - job["started"] < (job.get("limit") or WAIT_LIMIT):
             return None, 0
         job = {"done": True, "text": "⚠ AI の返事に時間がかかりすぎました。聞くことを1つにしぼって、もう一度送ってください。",
                "created": 0}
     with _jobs_lock:
         _jobs.pop(job_id, None)
-    out = [({"role": "assistant", "content": job["text"]} if h.get("pending") == job_id else h) for h in history or []]
+    answer = {"role": "assistant", "content": job["text"], **({"marker": job["marker"]} if job.get("marker") else {})}
+    out = [(answer if h.get("pending") == job_id else h) for h in history or []]
+    if job.get("next"):
+        out.append({"role": "assistant", "content": WATCHING, "pending": job["next"]})
     return out[-HISTORY_LIMIT * 2:], job.get("created", 0)
 
 
@@ -508,8 +550,9 @@ def note(text: str, color: str):
     return dmc.Alert(text, color=color, variant="light", radius="md", mb="sm", withCloseButton=True)
 
 
-def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
-    """コールバックを登録する。month_key(year, month) → "YYYY-MM"。client は llm.LLMClient。"""
+def register(app: dash.Dash, repo: Repo, month_key, client, job=None) -> None:
+    """コールバックを登録する。month_key(year, month) → "YYYY-MM"。client は llm.LLMClient。
+    job は agent_job.AgentJob(なければ、チャットから見張りは動かせない)。"""
 
     @app.callback(Output("chat-panel", "children"),
                   Input("year", "value"), Input("month", "value"), Input("refresh", "data"),
@@ -548,9 +591,12 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
     @app.callback(Output("agent-marker", "data"), Output("chat-history", "data", allow_duplicate=True),
                   Output("refresh", "data", allow_duplicate=True),
                   Input("agent-tick", "data"), Input("year", "value"), Input("month", "value"),
-                  State("agent-marker", "data"), State("chat-history", "data"), prevent_initial_call="initial_duplicate")
-    def _poll(tick, year, month, before, history):
+                  State("agent-marker", "data"), State("chat-history", "data"), State("chat-job", "data"),
+                  prevent_initial_call="initial_duplicate")
+    def _poll(tick, year, month, before, history, busy):
         """新しい動き(見張りの実行・提案・要確認)があれば、AI アシスタントが話しかける。"""
+        if busy and ctx.triggered_id == "agent-tick":  # 返事や見張りを待っているあいだは、割り込まない
+            raise PreventUpdate
         import time
         mk = month_key(year, month)
         now_marker = {"month": mk, "key": marker(repo, mk), "at": proposal.now()}
@@ -597,20 +643,24 @@ def register(app: dash.Dash, repo: Repo, month_key, client) -> None:
     def _send(_n, text, history, busy, year, month):
         if not (text or "").strip() or busy:  # 考え中のあいだは次を送らない
             raise PreventUpdate
-        history, job_id = start_send(repo, month_key(year, month), text, history, client)
+        history, job_id = start_send(repo, month_key(year, month), text, history, client, job)
         return history, "", job_id, False
 
     @app.callback(Output("chat-history", "data", allow_duplicate=True), Output("chat-job", "data", allow_duplicate=True),
                   Output("chat-wait", "disabled", allow_duplicate=True), Output("refresh", "data", allow_duplicate=True),
+                  Output("agent-marker", "data", allow_duplicate=True),
                   Input("chat-wait", "n_intervals"), State("chat-job", "data"), State("chat-history", "data"),
                   prevent_initial_call=True)
     def _wait(_n, job_id, history):
         if not job_id:
-            return dash.no_update, None, True, dash.no_update
+            return dash.no_update, None, True, dash.no_update, dash.no_update
         done, created = check_send(job_id, history)
         if done is None:
             raise PreventUpdate
-        return done, None, True, time.time() if created else dash.no_update
+        following = next((h["pending"] for h in done if h.get("pending")), None)  # 続けて見張りの終わりを待つ
+        seen = [h.pop("marker") for h in done if "marker" in h]
+        return (done, following, not following, time.time() if created else dash.no_update,
+                seen[-1] if seen else dash.no_update)
 
     # 考え中は「送る」を押せないようにする
     app.clientside_callback("function(job) { return !!job; }", Output("chat-send", "disabled"), Input("chat-job", "data"))

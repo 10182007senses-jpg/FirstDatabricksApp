@@ -1,11 +1,12 @@
 """AI チャットのツール(spec/SPEC-ai-agent.md 4.6)。
 
-AI に渡すツールは「読む」か「提案を作る」だけ。反映する手段は渡さない(反映はカードの承認ボタンで人が行う)。
+AI に渡すツールは「読む」か「提案を作る」、デモではそれに「見張りを動かす」だけ。反映する手段は渡さない(反映はカードの承認ボタンで人が行う)。
 AI が渡した先生名・授業名・教室名は、ここでマスターと照らし合わせて ID に直す。1つに決まらなければ、
 候補を返して AI に聞き返させる。
 """
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 from . import llm, proposal, repair, rules
@@ -13,6 +14,8 @@ from .data_access import Repo
 from .manager import _norm_name, _parse_day
 from .models import PERIOD_LABEL, WEEKDAYS, slot_id_of
 from .solver import new_id
+
+log = logging.getLogger(__name__)
 
 SYSTEM = """あなたは体験授業の割り当てアプリ「KUMIT」のアシスタントです。対象月は {month} です。
 - KUMIT のデータ(割り当て・対応可能日・教室・マスター・提案・エージェントの記録)について聞かれたら、必ずツールで実際のデータを見てから答える。推測で答えない。
@@ -80,11 +83,20 @@ TOOLS = [
     _fn("propose_new_room", "教室マスターに教室を1つ足す提案を作る(反映はしない)。", {"name": S}, ["name"]),
 ]
 
+# 見張りの Job につながっているとき(デモ)だけ渡す
+RUN_AGENT = _fn("run_agent", "見張りエージェントを今すぐ動かし、フォームの新しい回答と新しいメールを読みに行かせる。"
+                             "終わるまで1〜2分かかり、結果はこのチャットに自動で届く。")
+RUN_AGENT_RULE = """
+- 「フォームの回答を確認して」「新しいメールを見て」「見張りを動かして」のように、新しく届いたものを読みに行くよう頼まれたら、ほかのツールで調べずに run_agent を1回使う。そのあとは「確認を始めました。終わったらお知らせします」とだけ短く答える。結果を予想して書かない。
+- 前に読んだものについて聞かれただけなら、run_agent は使わず get_agent_log を見る。"""
+
 
 class Tools:
-    def __init__(self, repo: Repo, month: str):
-        self.repo, self.month = repo, month
+    def __init__(self, repo: Repo, month: str, job=None):
+        """job は agent_job.AgentJob(なければ見張りは動かせない)。"""
+        self.repo, self.month, self.job = repo, month, job
         self.created: list[dict] = []
+        self.run_id: int | None = None  # このやりとりで動かした見張り
 
     @property
     def bundle(self):
@@ -207,6 +219,17 @@ class Tools:
         rows = sorted(self.repo.read("agent_item", "month = ?", [self.month]),
                       key=lambda r: r["processed_at"] or "", reverse=True)[:10]
         return {"記録": [{"種類": r["source"], "結果": r["status"], "内容": r["summary"]} for r in rows]}
+
+    def t_run_agent(self):
+        if self.job is None:
+            return {"error": "このアプリからは見張りを動かせません"}
+        try:
+            self.run_id, started = self.job.start()
+        except Exception as exc:  # 権限や通信の失敗。細かい理由は記録だけに残す
+            log.warning("見張りを動かせませんでした: %s", exc)
+            return {"error": "見張りを動かせませんでした。少し待ってから、もう一度頼んでください"}
+        return {"結果": "見張りを始めました。まだ終わっていません" if started else "見張りはもう動いています。終わるのを待ちます",
+                "対象月": self.repo.agent_settings().get("agent_month", ""), "かかる時間": "1〜2分。結果は自動で届く"}
 
     def t_explain_screen(self, topic="全体"):
         return {"説明": HELP.get(topic) or HELP["全体"], "ほかの項目": list(HELP)}
@@ -337,14 +360,18 @@ class Tools:
         return {"結果": "提案を作りました(まだ反映していません)", "注意": [f["message"] for f in p["findings"]]}
 
 
-def ask(repo: Repo, month: str, history: list[dict], client) -> dict:
-    """会話の続きを AI に聞く。戻り値: {"text", "created": 作った提案, "tool_calls"}。"""
-    tools = Tools(repo, month)
+def ask(repo: Repo, month: str, history: list[dict], client, job=None) -> dict:
+    """会話の続きを AI に聞く。戻り値: {"text", "created": 作った提案, "run_id": 動かした見張り, "tool_calls"}。"""
+    tools = Tools(repo, month, job)
     names = [t.name for t in tools.bundle.ctx.teachers.values()]
-    out = client.chat(SYSTEM.format(month=month), history, TOOLS, tools.run, names)
+    out = client.chat(SYSTEM.format(month=month) + (RUN_AGENT_RULE if job else ""), history,
+                      TOOLS + ([RUN_AGENT] if job else []), tools.run, names)
     text = out.get("text")
-    if text is None:
+    if tools.run_id is not None and (out.get("error") or not str(text or "").strip()):
+        text = "確認を始めました。終わったらお知らせします。"  # 見張りは動いているので、失敗とは言わない
+    elif text is None:
         text = "⚠ AI につながりませんでした。少し待ってから、もう一度送ってください。"
     elif not str(text).strip():  # 空の吹き出しは出さない
         text = llm.EMPTY_REPLY["empty"]
-    return {"text": text, "created": tools.created, "tool_calls": out.get("tool_calls", [])}
+    return {"text": text, "created": tools.created, "run_id": tools.run_id,
+            "tool_calls": out.get("tool_calls", [])}

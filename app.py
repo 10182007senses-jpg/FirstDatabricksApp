@@ -21,7 +21,7 @@ import dash_mantine_components as dmc
 from dash import ALL, MATCH, Input, Output, State, ctx, dash_table, dcc, html
 from dash.exceptions import PreventUpdate
 
-from scheduler import llm, manager, masters, messages, models, quickref, rules, sample_data, sheet_import, solver
+from scheduler import agent_job, llm, manager, masters, messages, models, quickref, rules, sample_data, sheet_import, solver
 from scheduler.data_access import STATUS_LABEL, Repo
 from scheduler.models import PERIOD_LABEL, PRIORITY_LABEL, WEEKDAYS, slot_id_of
 from scheduler.solver import new_id
@@ -237,7 +237,7 @@ def layout():
 
 
 app.layout = layout
-ui_chat.register(app, repo, month_key, llm_client)
+ui_chat.register(app, repo, month_key, llm_client, agent_job.AgentJob.from_env())
 ui_masters.register(app, repo, done)
 
 

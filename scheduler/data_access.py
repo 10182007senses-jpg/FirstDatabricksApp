@@ -252,6 +252,11 @@ class Repo:
                 [status, adj["adjustment_id"]])
             self._cache.clear()
 
+    def forget(self) -> None:
+        """覚えているデータを捨てる(別の場所で書き換えられたとき)。"""
+        with self._lock:
+            self._cache.clear()
+
     def load(self, month: str) -> Bundle:
         """1か月分のデータをまとめて読む。書き込みがあるまで結果を覚えておく。"""
         with self._lock:

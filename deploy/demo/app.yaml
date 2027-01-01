@@ -7,6 +7,8 @@ env:
     valueFrom: serving-endpoint     # アプリのリソース:モデルサービングエンドポイント(Can query)
   - name: CHAT_ENDPOINT
     value: databricks-qwen35-122b-a10b
+  - name: AGENT_JOB_ID
+    valueFrom: agent-job           # アプリのリソース:見張りの Job kumit-demo-agent(Can manage run)。チャットから動かす
   - name: APP_CATALOG
     value: workspace
   - name: APP_SCHEMA
