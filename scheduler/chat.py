@@ -24,7 +24,7 @@ SYSTEM = """あなたは体験授業の割り当てアプリ「KUMIT」のアシ
 - まず list_proposals を見て、同じ内容の提案がすでにあれば、新しく作らずそのカードを案内する。
 - 同じことを2回調べない。できないと分かったら、そこで調べるのをやめ、できない理由を1〜2文で答える。
 - 対象が1つに決まらないとき(同じ時間帯に授業が複数あるなど)は、先に get_plan で調べ、それでも決まらなければユーザーに聞き返す。
-- 講師名は「講師A」のような記号で渡されることがある。記号のまま使ってよい。
+- 講師名は「講師A」のような記号で渡されることがある。記号のまま使ってよい。何人も並べるときも「講師A、講師B」のように、毎回「講師」を付ける。
 - KUMIT と関係ない質問にも、短く答えてよい。
 - 日本語で、短く、やさしく答える。"""
 
@@ -85,9 +85,14 @@ TOOLS = [
 
 # 見張りの Job につながっているとき(デモ)だけ渡す
 RUN_AGENT = _fn("run_agent", "見張りエージェントを今すぐ動かし、フォームの新しい回答と新しいメールを読みに行かせる。"
-                             "終わるまで1〜2分かかり、結果はこのチャットに自動で届く。")
+                             "終わるまで1〜2分かかり、結果はこのチャットに自動で届く。"
+                             "ふだんは新しい回答だけを読む。前に読んだ回答も全部読み直して対応可能日を入れ直し、"
+                             "早見表の案を作り直すときは reread を true にする。", {"reread": {"type": "boolean"}})
+STARTED = "確認を始めました。終わったらお知らせします。"
+REREADING = "フォームの回答を、はじめから読み直します。終わったらお知らせします。"
 RUN_AGENT_RULE = """
-- 「フォームの回答を確認して」「新しいメールを見て」「見張りを動かして」のように、新しく届いたものを読みに行くよう頼まれたら、ほかのツールで調べずに run_agent を1回使う。そのあとは「確認を始めました。終わったらお知らせします」とだけ短く答える。結果を予想して書かない。
+- 「フォームの回答を確認して」「新しいメールを見て」「見張りを動かして」のように、新しく届いたものを読みに行くよう頼まれたら、ほかのツールで調べずに run_agent を1回使う。
+- 「もう一度フォームを確認して」「読み直して」「対応可能日を入れ直して・埋め直して」「却下した早見表の案をもう一度出して」のように、読んだことのある回答をやり直すよう頼まれたら、run_agent を reread=true で1回使う。
 - 前に読んだものについて聞かれただけなら、run_agent は使わず get_agent_log を見る。"""
 
 
@@ -97,6 +102,7 @@ class Tools:
         self.repo, self.month, self.job = repo, month, job
         self.created: list[dict] = []
         self.run_id: int | None = None  # このやりとりで動かした見張り
+        self.run_text = STARTED
 
     @property
     def bundle(self):
@@ -220,16 +226,24 @@ class Tools:
                       key=lambda r: r["processed_at"] or "", reverse=True)[:10]
         return {"記録": [{"種類": r["source"], "結果": r["status"], "内容": r["summary"]} for r in rows]}
 
-    def t_run_agent(self):
+    def t_run_agent(self, reread=False):
         if self.job is None:
             return {"error": "このアプリからは見張りを動かせません"}
+        month = self.repo.agent_settings().get("agent_month", "")
+        again = reread is True or str(reread).lower() == "true"
+        if again and month and self.repo.load(month).status in ("confirmed", "contacted"):
+            return {"error": "確定した月の回答は読み直せません。先に「② 割り当て案」で確定を解除してください"}
+
+        def forget_answers():  # 読んだ記録を消すと、見張りが全員分を読み直す
+            self.repo.delete("agent_item", "source = ? AND month = ?", ["form", month])
         try:
-            self.run_id, started = self.job.start()
+            self.run_id, started = self.job.start(forget_answers if again else None)
+            self.run_text = REREADING if again and started else STARTED
         except Exception as exc:  # 権限や通信の失敗。細かい理由は記録だけに残す
             log.warning("見張りを動かせませんでした: %s", exc)
             return {"error": "見張りを動かせませんでした。少し待ってから、もう一度頼んでください"}
         return {"結果": "見張りを始めました。まだ終わっていません" if started else "見張りはもう動いています。終わるのを待ちます",
-                "対象月": self.repo.agent_settings().get("agent_month", ""), "かかる時間": "1〜2分。結果は自動で届く"}
+                "対象月": month, "かかる時間": "1〜2分。結果は自動で届く"}
 
     def t_explain_screen(self, topic="全体"):
         return {"説明": HELP.get(topic) or HELP["全体"], "ほかの項目": list(HELP)}
@@ -367,8 +381,8 @@ def ask(repo: Repo, month: str, history: list[dict], client, job=None) -> dict:
     out = client.chat(SYSTEM.format(month=month) + (RUN_AGENT_RULE if job else ""), history,
                       TOOLS + ([RUN_AGENT] if job else []), tools.run, names)
     text = out.get("text")
-    if tools.run_id is not None and (out.get("error") or not str(text or "").strip()):
-        text = "確認を始めました。終わったらお知らせします。"  # 見張りは動いているので、失敗とは言わない
+    if tools.run_id is not None:  # まだ結果は出ていないので、AI の文は使わず、始めたことだけを伝える
+        text = tools.run_text
     elif text is None:
         text = "⚠ AI につながりませんでした。少し待ってから、もう一度送ってください。"
     elif not str(text).strip():  # 空の吹き出しは出さない

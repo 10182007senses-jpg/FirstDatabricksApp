@@ -62,7 +62,12 @@ class NameMasker:
         def back(m):
             alias = "講師" + unicodedata.normalize("NFKC", m.group(1))
             return self.from_alias.get(alias, m.group(0))
-        return re.sub(r"講師[ 　]?([A-ZＡ-Ｚ]{1,2})(?![A-ZＡ-Ｚa-z])", back, text)
+        one = r"[A-ZＡ-Ｚ]{1,2}(?![A-ZＡ-Ｚa-z])"
+
+        def back_list(m):  # 「講師A, B, C」のように、2人目から「講師」を省いた並びも戻す
+            rest = re.sub(f"({one})", back, m.group(2))
+            return re.sub(f"講師[ 　]?({one})", back, m.group(1)) + rest
+        return re.sub(rf"(講師[ 　]?{one})((?:(?:\s*[,、，・]\s*|と){one}(?!教室|棟|組|クラス))*)", back_list, text)
 
 
 class LLMClient:

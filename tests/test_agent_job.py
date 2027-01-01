@@ -7,9 +7,9 @@ import pytest
 
 import ui_chat
 from agent import run
-from scheduler import agent_job, chat, demo_data
+from scheduler import agent_job, chat, demo_data, proposal
 from scheduler.data_access import Repo, SqliteBackend
-from scheduler.llm import LLMClient
+from scheduler.llm import LLMClient, NameMasker
 
 M = demo_data.MONTH
 
@@ -109,6 +109,41 @@ def test_chat_runs_agent_and_tells_result(repo, monkeypatch):
     assert "提案" in out[-1]["content"] and not any(h.get("pending") for h in out)
     assert out[-1]["marker"]["key"] == ui_chat.marker(repo, M)  # 定期の確認で二度話さない
     assert not repo.load(M).assignments  # 承認するまで反映しない
+
+
+def test_reread_brings_back_rejected_plan(repo):
+    sheet = lambda: run.run_once(repo, lambda _id: demo_data.form_rows())
+    sheet()
+    first = proposal.list_proposals(repo, M, proposal.OPEN)[0]
+    proposal.reject(repo, first["proposal_id"])
+    job, _ = job_of(on_run=sheet)
+    chat.Tools(repo, M, job).run("run_agent", {})
+    assert not proposal.list_proposals(repo, M, proposal.OPEN)  # ふつうの確認では、読んだ回答は読まない
+    before = repo.load(M).ctx.availability
+    tools = chat.Tools(repo, M, job)
+    tools.run("run_agent", {"reread": True})
+    assert tools.run_text == chat.REREADING
+    assert len(proposal.list_proposals(repo, M, proposal.OPEN)) == 1
+    assert repo.load(M).ctx.availability == before
+
+
+def test_reread_keeps_records_when_it_cannot_run(repo):
+    run.run_once(repo, lambda _id: demo_data.form_rows())
+    n = len(repo.read("agent_item"))
+    busy, _ = job_of(active=[5])
+    chat.Tools(repo, M, busy).run("run_agent", {"reread": True})
+    repo.ensure_adjustment(M)
+    repo.set_status(M, "confirmed")
+    job, jobs = job_of()
+    assert "確定" in chat.Tools(repo, M, job).run("run_agent", {"reread": True})["error"]
+    assert jobs.started == 0 and len(repo.read("agent_item")) == n
+
+
+def test_names_in_a_list_are_restored():
+    m = NameMasker(["清水 悠真", "相沢 陽菜", "宇野 結衣"])
+    names = [m.unmask(a) for a in ("講師A", "講師B", "講師C")]
+    assert m.unmask("講師A, B, Cの回答") == f"{names[0]}, {names[1]}, {names[2]}の回答"
+    assert m.unmask("講師AとB、C教室") == f"{names[0]}と{names[1]}、C教室"
 
 
 def test_nothing_new(repo, monkeypatch):

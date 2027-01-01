@@ -28,10 +28,13 @@ class AgentJob:
             self._client = WorkspaceClient()
         return self._client
 
-    def start(self) -> tuple[int, bool]:
-        """(実行の ID, 新しく始めたか)。もう動いていれば、二重に始めずその実行を返す。"""
+    def start(self, before=None) -> tuple[int, bool]:
+        """(実行の ID, 新しく始めたか)。もう動いていれば、二重に始めずその実行を返す。
+        before は、新しく始めるときだけ、その直前に呼ぶ。"""
         for run in self.client.jobs.list_runs(job_id=self.job_id, active_only=True):
             return run.run_id, False
+        if before:
+            before()
         return self.client.jobs.run_now(job_id=self.job_id).run_id, True
 
     def result(self, run_id: int) -> bool | None:

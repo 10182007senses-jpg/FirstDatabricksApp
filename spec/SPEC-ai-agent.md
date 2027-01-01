@@ -251,7 +251,7 @@ Databricks の担当者に見せる録画デモを作る。担当者はこれを
 | 使えない教室・先生の欠席 | `propose_room_block` / `propose_absence` | 提案を作るだけ |
 | マスター登録 | `propose_new_teacher` / `propose_new_room` | 提案を作るだけ |
 | データへの質問 | `get_plan` / `get_availability` / `get_free_rooms` / `get_masters` / `get_agent_log` | しない |
-| 見張りを今すぐ動かす（デモだけ） | `run_agent` | しない。できた提案は人が承認する |
+| 見張りを今すぐ動かす（デモだけ） | `run_agent` | しない。できた提案は人が承認する。`reread` なら、フォームを読んだ記録を消して全員分を読み直す（手で直した対応可能日も回答の内容に戻る。確定した月ではできない） |
 | 使い方の説明 | `explain_screen` | しない |
 | 雑談 | なし | しない |
 
