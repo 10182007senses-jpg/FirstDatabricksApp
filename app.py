@@ -199,6 +199,7 @@ def layout():
         dmc.AppShellHeader(header, style={"borderBottom": f"1px solid {BORDER}"}),
         dmc.AppShellMain(dmc.Container([
             dcc.Store(id="refresh", data=0),
+            dcc.Store(id="sender-name", storage_type="local"),  # 連絡文の差出人。確定したときの下書きにも使う
             dcc.Store(id="dirty", data=False),  # 画面で直して、まだ保存していない変更があるか
             dcc.Store(id="shown-tab", data="prep"),  # いま表示しているタブ
             dcc.Store(id="pending-tab"),  # 保存していない変更があるときに、移ろうとしたタブ
@@ -293,7 +294,7 @@ def next_action(bundle) -> tuple[int, str]:
     if bundle.status == "contacted":
         return 4, "この月の調整は完了しています"
     if bundle.status == "confirmed":
-        return 3, "「③ 連絡文」で下書きを作り、講師に送る。送ったら「連絡済」にする"
+        return 3, "「③ 連絡文」で下書きを確かめて、講師に送る。送ったら「連絡済」にする"
     if not bundle.assignments:
         return 1, "「② 割り当て案」で「割り当て案を作る」を押す"
     must = manager.review(bundle.assignments, bundle.ctx).must
@@ -1072,13 +1073,31 @@ def save_plan(_, rows, reason, year, month):
     return done(f"{n}件の修正を保存し、ルールを再チェックしました。" if n else "変更はありませんでした。")
 
 
-@app.callback(*NOTICE, Input("plan-confirm", "n_clicks"), *MONTH_STATE, prevent_initial_call=True)
+@app.callback(*NOTICE, Input("plan-confirm", "n_clicks"), State("sender-name", "data"), *MONTH_STATE,
+              prevent_initial_call=True)
 @action
-def confirm_plan(_, year, month):
-    violations = manager.confirm(repo, month_key(year, month))
+def confirm_plan(_, sender, year, month):
+    """確定し、続けて連絡文の下書きも作る。下書きで失敗しても、確定はそのまま残す。"""
+    mk = month_key(year, month)
+    violations = manager.confirm(repo, mk)
     if violations:
         return done("必ず守るルールの違反があるため、確定できません。", "danger")
-    return done("割り当てを確定しました。「③ 連絡文」で下書きを作れます。")
+    if repo.load(mk).status != "confirmed":
+        return done("割り当てがないので、確定できません。", "warning")
+    try:
+        problems = manager.create_messages(repo, mk, (sender or "").strip())
+    except Exception:
+        log.exception("確定のあとの下書きに失敗しました")
+        return done("割り当てを確定しました。連絡文の下書きは作れませんでした。「③ 連絡文」で作ってください。", "warning")
+    if problems:
+        return done("割り当てを確定し、下書きを作りましたが、割り当てとの食い違いがあります。", "danger", problems)
+    return done("割り当てを確定し、連絡文の下書きを作りました。「③ 連絡文」で確かめてください。")
+
+
+# 差出人の名前を覚えておく(欄ができたときの空の値では消さない)
+app.clientside_callback(
+    "function(v) { return v === null || v === undefined ? window.dash_clientside.no_update : v; }",
+    Output("sender-name", "data"), Input("msg-sender", "value"), prevent_initial_call=True)
 
 
 @app.callback(*NOTICE, Input("plan-unconfirm", "n_clicks"), *MONTH_STATE, prevent_initial_call=True)
@@ -1116,8 +1135,9 @@ def msg_tab(bundle):
     if bundle.status not in ("confirmed", "contacted"):
         return alert("連絡文は、「② 割り当て案」で割り当てを確定してから作ります。", "info")
     controls = dmc.Group([
-        dmc.TextInput(id="msg-sender", placeholder="差出人の名前(例:山田)", size="sm", w=220),
-        button("連絡文の下書きを作る", "msg-create", primary=True),
+        dmc.TextInput(id="msg-sender", placeholder="差出人の名前(例:山田)", size="sm", w=220,
+                      persistence=True, persistence_type="local"),
+        button("下書きを作り直す" if bundle.messages else "連絡文の下書きを作る", "msg-create", primary=not bundle.messages),
         button("送信が済んだら「連絡済」にする", "msg-sent",
                disabled=not bundle.messages or bundle.status == "contacted"),
     ], gap="sm", mb="md")

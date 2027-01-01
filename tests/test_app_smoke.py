@@ -351,3 +351,32 @@ def test_changing_prep_unconfirms(app_module):
     blocks()
     dropped = sorted(c.slots)[-1]
     assert after(slots, drop=dropped) == undone
+
+
+def test_confirm_also_makes_drafts(app_module, monkeypatch):
+    """確定すると、連絡文の下書きも続けてできる。下書きで失敗しても、確定は残る。"""
+    from scheduler import manager, sample_data
+
+    mod, month = app_module, "2026-12"
+    confirm = mod.confirm_plan.__wrapped__
+    sample_data.seed_masters(mod.repo, confirmed_on=date(2026, 11, 1))
+    sample_data.seed_month(mod.repo, month)
+    assert "割り当てがない" in str(confirm(1, None, "2026", "12")[0])
+    manager.create_plan(mod.repo, month)
+    assert "下書きを作りました" in str(confirm(1, "鈴木", "2026", "12")[0])
+    b = mod.repo.load(month)
+    assert b.status == "confirmed" and b.messages
+    assert all(m.status not in ("preview", "sent") and "鈴木です" in m.body for m in b.messages)
+    assert "下書きを作り直す" in str(mod.render("msg", "2026", "12", 0)[0])
+
+    manager.unconfirm(mod.repo, month)
+    confirm(1, None, "2026", "12")  # 名前をまだ入れていないとき
+    assert "広報です" in mod.repo.load(month).messages[0].body
+
+    manager.unconfirm(mod.repo, month)
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    monkeypatch.setattr(mod.manager, "create_messages", boom)
+    assert "下書きは作れませんでした" in str(confirm(1, None, "2026", "12")[0])
+    assert mod.repo.load(month).status == "confirmed"
