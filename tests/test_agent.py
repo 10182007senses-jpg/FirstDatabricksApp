@@ -1,11 +1,12 @@
 """エージェント(フォームの見張り)のテスト。回答シートは偽物。"""
 import csv
 import json
+from datetime import date
 
 import pytest
 
 from agent import form_watch, run
-from scheduler import demo_data, proposal
+from scheduler import demo_data, proposal, sheet_import
 from scheduler.data_access import Repo, SqliteBackend
 
 M = demo_data.MONTH
@@ -33,6 +34,43 @@ def test_new_answers_make_one_proposal(repo):
     # 臨時の相談に答えた2人は要確認
     assert out["needs_review"] == 2
     assert len(repo.read("agent_item", "status = ?", ["needs_review"])) == 2
+
+
+def test_consult_answer_goes_into_availability_when_the_day_is_open(repo):
+    """1/20 の午後を開催日に足すと、臨時の相談の答えも対応可能日に入る。1/13 は開催日にないので要確認のまま。"""
+    b = repo.load(M)
+    slots = [{"slot_id": s.slot_id, "day": s.day, "period": s.period} for s in b.ctx.slots.values()]
+    day = date(2027, 1, 20)
+    repo.save_slots(M, [(s["day"], s["period"]) for s in slots] + [(day, "PM")])
+    out = form_watch.watch(repo, M, demo_data.form_rows())
+    avail = repo.load(M).ctx.availability
+    assert ("t_d09", "2027-01-20-PM") in avail and ("t_d03", "2027-01-20-PM") not in avail
+    assert not out["notes"]
+    text = {r["from_addr"]: r["summary"] for r in repo.read("agent_item", "status = ?", ["needs_review"])}
+    assert len(text) == 2
+    both = next(t for t in text.values() if "1/20" in t)
+    assert "1/20 午後を対応可能日に入れました" in both and "1/13 午後は開催日にない" in both
+
+
+def test_consult_all_open_needs_no_review(repo):
+    b = repo.load(M)
+    now = [(s.day, s.period) for s in b.ctx.slots.values()]
+    repo.save_slots(M, now + [(date(2027, 1, 13), "PM"), (date(2027, 1, 20), "PM")])
+    out = form_watch.watch(repo, M, demo_data.form_rows())
+    assert out["needs_review"] == 0
+    avail = repo.load(M).ctx.availability
+    assert {("t_d03", "2027-01-13-PM"), ("t_d09", "2027-01-13-PM"), ("t_d09", "2027-01-20-PM")} <= set(avail)
+
+
+@pytest.mark.parametrize("header, answer, want", [
+    ("【ご相談】9日(水)、14日(月)の 14:10~15:40", "12/9, 12/14", [(date(2026, 12, 9), "PM"), (date(2026, 12, 14), "PM")]),
+    ("【ご相談】10:20~11:50", "12/9", [(date(2026, 12, 9), "AM")]),
+    ("【ご相談】時間は未定", "12/9", []),
+    ("【ご相談】14:10~15:40", "対応可能な日がない", []),
+    ("【ご相談】14:10~15:40", "12/32", []),
+])
+def test_parse_consult(header, answer, want):
+    assert sheet_import.parse_consult(header, answer, "2026-12") == want
 
 
 def test_same_sheet_again_adds_nothing(repo):

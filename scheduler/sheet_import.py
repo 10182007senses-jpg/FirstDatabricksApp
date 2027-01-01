@@ -268,11 +268,36 @@ def is_email_header(header: str) -> bool:
     return "メール" in header or "email" in header.lower()
 
 
+_TIME = re.compile(r"(\d{1,2})\s*[::]\s*\d{2}")
+
+
+def consult_period(header: str) -> str | None:
+    """臨時の相談の時間帯。質問文の最初の時刻(例 14:10)が12時より前なら AM、あとなら PM。時刻がなければ None。"""
+    m = _TIME.search(header)
+    return None if m is None else "AM" if int(m.group(1)) < 12 else "PM"
+
+
+def parse_consult(header: str, answer, month: str) -> list[tuple[date, str]]:
+    """臨時の相談の答え(例「1/13, 1/20」)を (日, 時間帯) にする。読めなければ空。"""
+    period = consult_period(header)
+    if period is None or "不可" in norm(answer):
+        return []
+    year, target = int(month[:4]), int(month[5:7])
+    out = []
+    for mon, d in _DAY.findall(str(answer or "")):
+        y = year - 1 if (target == 1 and int(mon) == 12) else year + 1 if (target == 12 and int(mon) == 1) else year
+        try:
+            out.append((date(y, int(mon), int(d)), period))
+        except ValueError:  # 2/30 のような、ない日付
+            continue
+    return out
+
+
 def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]]:
     """フォームの回答の表(1行目が質問、1行1人)を、{name, email, day, period} の行にする。
 
     日付の列の見出しは「11/8(日) 【午前・午後】 講師朝礼…」の形。年は対象月から決める
-    (対象月が1月で、見出しが12月なら前の年)。
+    (対象月が1月で、見出しが12月なら前の年)。【ご相談】の列の答えの日も、質問文の時間帯で入れる("consult" の印を付ける)。
     """
     if not rows:
         return [], ["回答がありません"]
@@ -282,6 +307,7 @@ def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]
     name_col = next((i for i, c in enumerate(head) if "講師名" in c or "名前" in c), None)
     if name_col is None:
         raise ValueError("講師名の列(見出しに「講師名」か「名前」を含む列)が見つかりません")
+    consult_cols = [i for i, c in enumerate(head) if "相談" in c and i not in (email_col, name_col)]
     day_cols = []
     for i, c in enumerate(head):
         m = _DAY.search(c)
@@ -303,6 +329,9 @@ def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]
         for i, day in day_cols:
             for period in parse_answer(cell(row, i)):
                 out.append({"name": name, "email": email, "day": day, "period": period})
+        for i in consult_cols:
+            for day, period in parse_consult(head[i], cell(row, i), month):
+                out.append({"name": name, "email": email, "day": day, "period": period, "consult": True})
     months = sorted({f"{d.year}-{d.month:02d}" for _, d in day_cols})
     if month not in months:
         notes.append(f"このフォームの日付は{'・'.join(months)}のものです(表示中の対象月は{month})")

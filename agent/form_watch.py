@@ -4,7 +4,7 @@
   同じ行は二度と取り込まない。同じ先生の行の中身が変わったら(回答を直したら)、その先生の分だけ入れ直す。
 - 対応可能日は AI を使わずに直接入れる(入れる前の分は記録に残す)。
 - 取り込んだら、新しい早見表の案を「提案」にする。確定した月には案を出さない。
-- 臨時の相談の列に答えがあれば「要確認」にする。
+- 臨時の相談の列の答えは、その日時が開催枠にあれば対応可能日に入れる。なければ(または読めなければ)「要確認」にする。
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import json
 
 from scheduler import manager, messages, proposal, sheet_import, solver
 from scheduler.data_access import Repo
+from scheduler.models import PERIOD_LABEL, slot_id_of
 
 SOURCE = "form"
 CLOSED = ("confirmed", "contacted")  # この状態の月には案を出さない
@@ -75,6 +76,8 @@ def watch(repo: Repo, month: str, rows: list[list]) -> dict:
                 row[name_col] = name
         records, notes = sheet_import.parse_form_rows([head, row], month)
         before_ids = set(b.ctx.availability)
+        # 開催枠にない相談の日は取り込まず、下で「要確認」にして伝える
+        records = [r for r in records if not r.get("consult") or slot_id_of(r["day"], r["period"]) in b.ctx.slots]
         _, more = manager.import_teacher_answers(repo, month, records)
         after = repo.load(month).ctx
         tid = find_teacher(after, _cell(row, email_col), name)
@@ -95,9 +98,9 @@ def watch(repo: Repo, month: str, rows: list[list]) -> dict:
                       "detail_json": json.dumps(detail, ensure_ascii=False), "proposal_id": None,
                       "processed_at": proposal.now()})
         for q, answer in consult:
+            status, summary = consult_result(b.ctx, name, q, answer, month, known=tid is not None)
             items.append({"source": SOURCE, "item_key": f"{key}#相談", "received_at": proposal.now(), "from_addr": who,
-                          "month": month, "status": "needs_review",
-                          "summary": f"{name}先生が臨時の相談に「{answer}」と答えました",
+                          "month": month, "status": status, "summary": summary,
                           "detail_json": json.dumps({"question": q, "answer": answer}, ensure_ascii=False),
                           "proposal_id": None, "processed_at": proposal.now()})
         b = repo.load(month)
@@ -116,6 +119,22 @@ def watch(repo: Repo, month: str, rows: list[list]) -> dict:
                     i["proposal_id"] = p["proposal_id"]
     repo.insert("agent_item", items)
     return out
+
+
+def consult_result(ctx, name: str, question: str, answer: str, month: str, known: bool) -> tuple[str, str]:
+    """臨時の相談の答えをどうしたか。(agent_item の状態, 伝える文)"""
+    said = f"{name}先生が臨時の相談に「{answer}」と答えました"
+    days = sheet_import.parse_consult(question, answer, month) if known else []
+    if not days:
+        return "needs_review", said
+    label = lambda ds: "、".join(f"{d.month}/{d.day} {PERIOD_LABEL[p]}" for d, p in ds)
+    put = [x for x in days if slot_id_of(*x) in ctx.slots]
+    left = [x for x in days if x not in put]
+    done = f"{label(put)}を対応可能日に入れました" if put else ""
+    if not left:
+        return "imported", f"{said}。{done}"
+    return "needs_review", (f"{said}。{done + '。' if done else ''}{label(left)}は開催日にないので入れていません。"
+                            "使うなら「① 準備」で足してから、フォームの回答を読み直してください")
 
 
 def propose_plan(repo: Repo, month: str, changed: list[tuple[str, bool, bool]]) -> dict | None:
