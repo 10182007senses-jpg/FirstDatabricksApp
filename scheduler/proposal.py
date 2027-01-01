@@ -9,6 +9,7 @@
    "remove": bool, "reason"}  (assignment_id が None なら1行足す。remove なら外す)
 - {"op": "add_room_block", "room_id", "slot_id", "reason"}
 - {"op": "remove_availability", "teacher_id", "slot_id"}
+- {"op": "add_availability", "teacher_id", "slot_id"}
 - {"op": "add_master_row", "table", "row"}
 """
 from __future__ import annotations
@@ -93,6 +94,10 @@ def simulate(changes: list[dict], assignments: list[Assignment], ctx: Context,
             blocks[(ch["room_id"], ch["slot_id"])] = ch.get("reason", "")
         elif op == "remove_availability":
             avail.discard((ch["teacher_id"], ch["slot_id"]))
+        elif op == "add_availability":
+            if ch["slot_id"] not in ctx.slots:
+                raise ProposalError(f"{ch['slot_id']} は開催枠ではありません")
+            avail.add((ch["teacher_id"], ch["slot_id"]))
         elif op == "add_master_row":
             if ch["table"] not in MASTER_TABLES:
                 raise ProposalError(f"{ch['table']} はマスターではありません")
@@ -185,7 +190,7 @@ def _tables_of(changes: list[dict]) -> set[str]:
             tables |= {"message", "adjustment"}
         if op == "add_room_block":
             tables.add("room_block")
-        if op == "remove_availability":
+        if op in ("remove_availability", "add_availability"):
             tables.add("availability")
         if op == "add_master_row":
             tables.add(ch["table"])

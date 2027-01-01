@@ -249,6 +249,11 @@ def parse_shared_sheet(course_rows: list[list], room_rows: list[list],
 _DAY = re.compile(r"(\d{1,2})\s*/\s*(\d{1,2})")
 
 
+def is_day_header(header: str) -> bool:
+    """開催日の列か。【ご相談】の列は、見出しに日付があっても開催日の列ではない(臨時の相談)。"""
+    return bool(_DAY.search(header)) and "相談" not in header
+
+
 def parse_answer(text) -> list[str]:
     """「午前午後 対応可」「午前/午後 対応可」「午前のみ 対応可」「対応不可」→ ["AM", "PM"] など。"""
     t = norm(text)
@@ -280,7 +285,9 @@ def consult_period(header: str) -> str | None:
 def parse_consult(header: str, answer, month: str) -> list[tuple[date, str]]:
     """臨時の相談の答え(例「1/13, 1/20」)を (日, 時間帯) にする。読めなければ空。"""
     period = consult_period(header)
-    if period is None or "不可" in norm(answer):
+    # 日付を並べただけの答えだけを読む。「1/13は難しいです」のような文章を「来られる」と読み違えない
+    rest = re.sub(r"[((][月火水木金土日祝・]+[))]|[\s、,，・と]", "", _DAY.sub("", str(answer or "")))
+    if period is None or rest:
         return []
     year, target = int(month[:4]), int(month[5:7])
     out = []
@@ -311,8 +318,7 @@ def parse_form_rows(rows: list[list], month: str) -> tuple[list[dict], list[str]
     day_cols = []
     for i, c in enumerate(head):
         m = _DAY.search(c)
-        # 【ご相談】の列は、見出しに日付があっても開催日の列ではない(臨時の相談)
-        if m and i not in (email_col, name_col) and "相談" not in c:
+        if is_day_header(c) and i not in (email_col, name_col):
             mon, d = int(m.group(1)), int(m.group(2))
             y = year - 1 if (target == 1 and mon == 12) else year + 1 if (target == 12 and mon == 1) else year
             day_cols.append((i, date(y, mon, d)))

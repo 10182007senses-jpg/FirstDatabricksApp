@@ -24,7 +24,7 @@ PRODUCTION_SCHEMA = "trial_class_scheduler"
 
 def run_once(repo, read_sheet, mailbox=None, client=None) -> dict:
     """read_sheet(sheet_id) → 行のリスト。mailbox はメールを読むもの(なければメールは見ない)、
-    client はメールを読む AI。戻り値は agent_run に書いた1行。
+    client はメールとフォームの文章を読む AI。戻り値は agent_run に書いた1行。
 
     フォームとメールは別々に動かす(片方が失敗しても、もう片方は進める)。失敗は error にまとめて残す。
     """
@@ -42,10 +42,10 @@ def run_once(repo, read_sheet, mailbox=None, client=None) -> dict:
         errors.append("対象月(agent_month)が設定されていません")
     if month and sheet_id:
         try:
-            result = form_watch.watch(repo, month, read_sheet(sheet_id))
+            result = form_watch.watch(repo, month, read_sheet(sheet_id), client)
             rec["form_rows"] = result["rows"]
             rec["needs_review"] += result["needs_review"]
-            rec["proposals"] += 1 if result["proposal"] else 0
+            rec["proposals"] += (1 if result["proposal"] else 0) + len(result["changes"])
             for n in result["notes"]:
                 log.info("フォーム: %s", n)
         except Exception as exc:  # 記録を残してから、Job を失敗にする
@@ -96,7 +96,7 @@ def main(argv=None) -> int:
     ap.add_argument("--fake-mail", help="受信箱の代わりに読む JSON(メールの一覧。手元で試すとき)")
     ap.add_argument("--no-mail", action="store_true", help="メールは見ない")
     ap.add_argument("--mail-endpoint", default=os.getenv("MAIL_ENDPOINT", "databricks-qwen35-122b-a10b"),
-                    help="メールを読む AI のエンドポイント")
+                    help="メールとフォームの文章を読む AI のエンドポイント")
     ap.add_argument("--fake-sheet", help="回答シートの代わりに読む CSV(手元で試すとき)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO)

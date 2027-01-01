@@ -4,7 +4,8 @@
   同じ行は二度と取り込まない。同じ先生の行の中身が変わったら(回答を直したら)、その先生の分だけ入れ直す。
 - 対応可能日は AI を使わずに直接入れる(入れる前の分は記録に残す)。
 - 取り込んだら、新しい早見表の案を「提案」にする。確定した月には案を出さない。
-- 臨時の相談の列の答えは、その日時が開催枠にあれば対応可能日に入れる。なければ(または読めなければ)「要確認」にする。
+- 臨時の相談の列の答えは、その日時が開催枠にあれば対応可能日に入れる。なければ「要確認」にする。
+- 日付の列でない質問の文章の答えは、AI が読む(free_text.py)。読み取った変更は早見表の案に入れて提案し、承認で反映する。
 """
 from __future__ import annotations
 
@@ -12,13 +13,16 @@ import difflib
 import hashlib
 import json
 
+from agent import free_text
 from scheduler import manager, messages, proposal, sheet_import, solver
 from scheduler.data_access import Repo
 from scheduler.models import PERIOD_LABEL, slot_id_of
+from scheduler.repair import absence_changes
 
 SOURCE = "form"
 CLOSED = ("confirmed", "contacted")  # この状態の月には案を出さない
-NO_ANSWER = {"", "なし", "特になし", "対応可能な日がない", "対応できない", "対応不可"}
+NO_ANSWER = {"", "なし", "無し", "ありません", "特になし", "特にありません", "特に無し", "-", "ー",
+             "対応可能な日がない", "対応できない", "対応不可"}
 
 
 def row_hash(row: list) -> str:
@@ -29,24 +33,27 @@ def row_hash(row: list) -> str:
 def _cols(head: list[str]):
     email = next((i for i, c in enumerate(head) if sheet_import.is_email_header(c)), None)
     name = next((i for i, c in enumerate(head) if "講師名" in c or "名前" in c), None)
-    consult = [i for i, c in enumerate(head) if "相談" in c]
-    return email, name, consult
+    # 日付の列(対応可能日)と、フォームが自動で付ける列のほかは、文章の答えとして読む
+    text = [i for i, c in enumerate(head) if c.strip() and i not in (email, name)
+            and not sheet_import.is_day_header(c) and "タイムスタンプ" not in c and "timestamp" not in c.lower()]
+    return email, name, text
 
 
 def _cell(row, i):
     return str(row[i]).strip() if i is not None and i < len(row) and row[i] is not None else ""
 
 
-def watch(repo: Repo, month: str, rows: list[list]) -> dict:
+def watch(repo: Repo, month: str, rows: list[list], client=None) -> dict:
     """回答シートの新しい行・直された行を取り込み、必要なら案を提案する。
 
-    戻り値: {"rows": 取り込んだ行の数, "needs_review": 要確認の数, "proposal": 作った提案 or None, "notes": [...]}
+    戻り値: {"rows": 取り込んだ行の数, "needs_review": 要確認の数, "proposal": 早見表の案 or None,
+     "changes": 早見表の案に入れずに作った変更の提案, "notes": [...]}。client は文章を読む AI(なければ要確認にする)。
     """
-    out = {"rows": 0, "needs_review": 0, "proposal": None, "notes": []}
+    out = {"rows": 0, "needs_review": 0, "proposal": None, "changes": [], "notes": []}
     if not rows or len(rows) < 2:
         return out
     head = [str(c or "") for c in rows[0]]
-    email_col, name_col, consult_cols = _cols(head)
+    email_col, name_col, text_cols = _cols(head)
     seen = {r["item_key"] for r in repo.read("agent_item", "source = ? AND month = ?", [SOURCE, month])}
     seen_who = {k.rsplit("#", 1)[0] for k in seen}
 
@@ -65,6 +72,8 @@ def watch(repo: Repo, month: str, rows: list[list]) -> dict:
 
     b = repo.load(month)
     items, changed = [], []
+    read_changes: dict[str, list[dict]] = {}  # 講師 → 文章から読み取った変更
+    fresh_tids = set()
     for who, key, row, edited in fresh:
         name = written = _cell(row, name_col)
         guessed = None
@@ -92,16 +101,22 @@ def watch(repo: Repo, month: str, rows: list[list]) -> dict:
             status, summary = "needs_review", f"「{name}」さんの回答は、講師マスターにない名前なので取り込めませんでした"
         else:
             changed.append((name, edited, detail["before"] != detail["after"]))
-        consult = [(head[i], _cell(row, i)) for i in consult_cols if _cell(row, i) not in NO_ANSWER]
+            fresh_tids.add(tid)
+        answers = [(i, _cell(row, i)) for i in text_cols if _cell(row, i).rstrip("。.") not in NO_ANSWER]
         items.append({"source": SOURCE, "item_key": key, "received_at": proposal.now(), "from_addr": who,
                       "month": month, "status": status, "summary": summary,
                       "detail_json": json.dumps(detail, ensure_ascii=False), "proposal_id": None,
                       "processed_at": proposal.now()})
-        for q, answer in consult:
-            status, summary = consult_result(b.ctx, name, q, answer, month, known=tid is not None)
-            items.append({"source": SOURCE, "item_key": f"{key}#相談", "received_at": proposal.now(), "from_addr": who,
+        for col, answer in answers:
+            q = head[col]
+            found = read_text(after, month, tid, name, q, answer, client)
+            status, summary = found["status"], found["summary"]
+            if found["changes"]:
+                read_changes.setdefault(tid, []).extend(found["changes"])
+            items.append({"source": SOURCE, "item_key": f"{key}#{col}", "received_at": proposal.now(), "from_addr": who,
                           "month": month, "status": status, "summary": summary,
-                          "detail_json": json.dumps({"question": q, "answer": answer}, ensure_ascii=False),
+                          "detail_json": json.dumps({"question": q, "answer": answer, "ai": found.get("ai"),
+                                                     "changes": found["changes"]}, ensure_ascii=False),
                           "proposal_id": None, "processed_at": proposal.now()})
         b = repo.load(month)
     out["rows"] = len(fresh)
@@ -111,14 +126,41 @@ def watch(repo: Repo, month: str, rows: list[list]) -> dict:
             out["notes"].append(n)
 
     if any(c[2] for c in changed) or (changed and not b.assignments):
-        p = propose_plan(repo, month, changed)
-        if p:
-            out["proposal"] = p
-            for i in items:
-                if i["status"] == "imported":
-                    i["proposal_id"] = p["proposal_id"]
+        out["proposal"] = propose_plan(repo, month, changed, read_changes, fresh_tids)
+    made = {}
+    if read_changes and not out["proposal"]:  # 確定した月など、早見表の案を作らないとき
+        made = {tid: p for tid, ch in read_changes.items() if (p := propose_change(repo, month, tid, ch))}
+        out["changes"] = list(made.values())
+    for i in items:
+        d = json.loads(i["detail_json"])
+        tid = next((c["teacher_id"] for c in d.get("changes", [])), None)
+        p = out["proposal"] if i["status"] == "imported" or tid else None
+        p = p or made.get(tid)
+        i["proposal_id"] = p["proposal_id"] if p else None
     repo.insert("agent_item", items)
     return out
+
+
+def read_text(ctx, month: str, tid: str | None, name: str, question: str, answer: str, client) -> dict:
+    """日付の列でない質問の答え1つ。日付を並べただけの相談の答えは取り込み済み。ほかは AI が読む。"""
+    dates = "相談" in question and sheet_import.parse_consult(question, answer, month)
+    if tid is None or dates:
+        status, summary = consult_result(ctx, name, question, answer, month, known=tid is not None)
+        return {"status": status, "summary": summary, "changes": []}
+    return free_text.read(ctx, month, tid, question, answer, client)
+
+
+def propose_change(repo: Repo, month: str, tid: str, changes: list[dict]) -> dict | None:
+    """文章から読み取った変更だけの提案。来られない枠に授業が入っていれば、代わりの先生を探す。"""
+    ctx = repo.load(month).ctx
+    gone = [c["slot_id"] for c in changes if c["op"] == "remove_availability"]
+    out, lines = absence_changes(repo, month, tid, gone, "フォームの答え") if gone else ([], [])
+    out += [c for c in changes if c["op"] == "add_availability"]
+    if not out:
+        return None
+    text = free_text.describe(ctx, changes)
+    return proposal.create(repo, month, "change", SOURCE, f"{ctx.teacher_name(tid)}先生の {text}する", out,
+                           reason="フォームの文章の答えを AI が読みました。" + "".join(f"{l}。" for l in lines))
 
 
 def consult_result(ctx, name: str, question: str, answer: str, month: str, known: bool) -> tuple[str, str]:
@@ -137,22 +179,35 @@ def consult_result(ctx, name: str, question: str, answer: str, month: str, known
                             "使うなら「① 準備」で足してから、フォームの回答を読み直してください")
 
 
-def propose_plan(repo: Repo, month: str, changed: list[tuple[str, bool, bool]]) -> dict | None:
-    """いまの対応可能日で早見表の案を作り、提案にする。確定した月には作らない。"""
+def propose_plan(repo: Repo, month: str, changed: list[tuple[str, bool, bool]],
+                 read_changes: dict[str, list[dict]] | None = None, fresh: set[str] = frozenset()) -> dict | None:
+    """いまの対応可能日で早見表の案を作り、提案にする。確定した月には作らない。
+
+    read_changes は文章から読み取った変更。案に当てて作り、同じ提案に入れる(承認したときに一緒に反映する)。
+    まだ承認されていない前の案にも入っていれば、引き継ぐ(答え直した講師 fresh の分は除く)。
+    """
     b = repo.load(month)
     if b.status in CLOSED:
         return None
-    plan = solver.generate(b.ctx)
+    avail_ops = [c for p in proposal.list_proposals(repo, month, proposal.OPEN) if p["kind"] == "new_plan"
+                 for c in p["changes"] if c["op"] in free_text.OPS.values()
+                 and c["teacher_id"] not in fresh and c["slot_id"] in b.ctx.slots]
+    avail_ops += [c for ch in (read_changes or {}).values() for c in ch]
+    _, ctx = proposal.simulate(avail_ops, [], b.ctx)
+    plan = solver.generate(ctx)
     rows = [{"slot_id": a.slot_id, "course_id": a.course_id, "teacher_id": a.teacher_id, "room_id": a.room_id,
              "reason": a.reason} for a in plan]
     msgs = [{"teacher_id": m.teacher_id, "kind": m.kind, "subject": m.subject, "body": m.body}
-            for m in messages.build_messages(plan, b.ctx)]
+            for m in messages.build_messages(plan, ctx)]
     names = [f"{n}先生{'(直した回答)' if e else ''}" for n, e, _ in changed]
     total = len(b.ctx.respondents)
     reason = (f"フォームに新しい回答がありました:{'、'.join(names[:8])}{' ほか' if len(names) > 8 else ''}。"
               f"回答した先生は合わせて{total}人です。いまの回答で早見表を作り直しました。")
+    for tid in dict.fromkeys(c["teacher_id"] for c in avail_ops):
+        mine = [c for c in avail_ops if c["teacher_id"] == tid]
+        reason += f"文章の答えを AI が読み、{ctx.teacher_name(tid)}先生の{free_text.describe(ctx, mine)}する案です。"
     return proposal.create(repo, month, "new_plan", SOURCE, f"{int(month[5:])}月の早見表の案(回答{total}人分)",
-                           [{"op": "replace_plan", "assignments": rows}], reason=reason,
+                           avail_ops + [{"op": "replace_plan", "assignments": rows}], reason=reason,
                            attachments={"messages": msgs})
 
 

@@ -72,6 +72,8 @@ def describe_change(ch: dict, bundle) -> list[str]:
                 + (f"({ch['reason']})" if ch.get("reason") else "")]
     if op == "remove_availability":
         return [f"{c.teacher_name(ch['teacher_id'])}先生の {slot_label(c, ch['slot_id'])} を対応できないにする"]
+    if op == "add_availability":
+        return [f"{c.teacher_name(ch['teacher_id'])}先生の {slot_label(c, ch['slot_id'])} を対応できるにする"]
     if op == "add_master_row":
         row = ", ".join(f"{k}={v}" for k, v in ch["row"].items() if v not in (None, ""))
         return [f"{MASTER_LABEL.get(ch['table'], ch['table'])}に1行足す:{row}"]
